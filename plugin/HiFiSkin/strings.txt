@@ -1,0 +1,8 @@
+PLUGIN_HIFISKIN
+	EN	Silverface Hi-Fi Skin
+
+PLUGIN_HIFISKIN_DESC
+	EN	1970s Silverface Hi-Fi receiver and analog VU meter web skin for Lyrion Music Server.
+
+HIFI_SKIN
+	EN	Silverface Hi-Fi

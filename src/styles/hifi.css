@@ -1,0 +1,1250 @@
+@import "tailwindcss";
+
+/* ============================================================================
+ * Silverface Hi-Fi // 1970s Brushed Aluminum & McIntosh Black Glass System
+ * Supports all 4 combinations of:
+ *   [data-finish="silverface" | "blackglass"]
+ *   [data-lamp="blue" | "amber"]
+ * Plus [data-cabinet="on" | "off"] and [data-motion="on" | "off"]
+ * Strict WCAG AA contrast (>= 4.5:1 text, >= 3:1 UI controls) in every combo.
+ * ============================================================================ */
+
+:root {
+  /* Bundled offline typography */
+  --font-engraved: 'Barlow Condensed', ui-sans-serif, system-ui, sans-serif;
+  --font-sans: 'IBM Plex Sans', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+
+  /* Default lamp: McIntosh Sapphire / Cyan Blue */
+  --hifi-lamp: #38C6FF;
+  --hifi-lamp-bright: #90E4FF;
+  --hifi-lamp-dim: #1A7BA8;
+  --hifi-lamp-text-light: #00517C; /* >= 4.6:1 on recessed #C4C0B6, >= 5.7:1 on #D8D5CD */
+  --hifi-lamp-text-dark: #5AD2FF;  /* >= 9.8:1 on #141B25, >= 10.7:1 on #0A1118 */
+  --hifi-lamp-glow: rgba(56, 198, 255, 0.32);
+  --hifi-lamp-glow-strong: rgba(56, 198, 255, 0.56);
+  --hifi-lamp-subtle: rgba(56, 198, 255, 0.14);
+
+  /* Semantic hardware lamps (peak red & stereo emerald) */
+  --hifi-peak: #E53935;
+  --hifi-peak-bright: #FF5252;
+  --hifi-peak-glow: rgba(229, 57, 53, 0.48);
+  --hifi-stereo: #18C964;
+  --hifi-stereo-glow: rgba(24, 201, 100, 0.46);
+  --hifi-amber-jewel: #FFA834;
+  --hifi-amber-jewel-glow: rgba(255, 168, 52, 0.45);
+
+  /* Default finish: 1970s Silverface Brushed Aluminum (Marantz 2270 / Pioneer SX-1250) */
+  --hifi-bg: #D8D5CD;
+  --hifi-bg-alt: #CBC7BE;
+  --hifi-surface: #E4E1DA;
+  --hifi-surface-hover: #ECEAE3;
+  --hifi-surface-recessed: #C4C0B6;
+  --hifi-text: #15181C;
+  --hifi-text-muted: #3C424A;
+  --hifi-text-subtle: #4A515B;
+  --hifi-border: #76736C;
+  --hifi-border-strong: #53514B;
+  --hifi-highlight: rgba(255, 255, 255, 0.74);
+  --hifi-shadow: rgba(17, 20, 24, 0.22);
+
+  /* Smoked Backlit Glass Instrument Bay (always deep glass for luminous dials & VU) */
+  --hifi-glass-bg: #0A1118;
+  --hifi-glass-bg-deep: #060B11;
+  --hifi-glass-text: #EFF5FB;
+  --hifi-glass-muted: #9DB1C5;
+  --hifi-glass-border: #2B3B4C;
+
+  /* Finish-aware semantic aliases */
+  --hifi-lamp-text: var(--hifi-lamp-text-light);
+  --hifi-lamp-surface: #0F1822;
+  --hifi-lamp-border: #1D4B66;
+  --hifi-danger-text: #A81A17; /* >= 4.6:1 on #C4C0B6, >= 5.6:1 on #D8D5CD */
+  --hifi-danger-surface: #F7E1E0;
+  --hifi-danger-border: #B32622;
+  --hifi-ok-text: #085427; /* >= 5.0:1 on recessed #C4C0B6, >= 6.2:1 on #D8D5CD */
+  --hifi-warn-text: #703A00; /* >= 5.0:1 on recessed #C4C0B6, >= 6.2:1 on #D8D5CD */
+  --hifi-accent-btn-bg: #1B232D;
+  --hifi-accent-btn-hover: #263140;
+  --hifi-accent-btn-text: #F2F6FA;
+  --hifi-focus: var(--hifi-lamp-text-light);
+
+  /* Tactile fader & scrollbar tokens */
+  --hifi-fader-slot: #23272D;
+  --hifi-fader-track-border: #5E5C56;
+  --hifi-fader-cap-top: #F2F0EB;
+  --hifi-fader-cap-mid: #D1CEC6;
+  --hifi-fader-cap-bot: #A9A69E;
+  --hifi-fader-cap-border: #3B3E44;
+  --hifi-scrollbar-thumb: #65625B;
+  --hifi-scrollbar-track: #C7C3BA;
+
+  /* Oiled American Walnut Cabinet Palette */
+  --hifi-walnut-dark: #251308;
+  --hifi-walnut-mid: #4A2A16;
+  --hifi-walnut-base: #321A0C;
+  --hifi-walnut-highlight: #643B20;
+  --hifi-walnut-rim: #7B4A2A;
+}
+
+/* Warm Marantz Incandescent Amber Lamp Variant */
+:root[data-lamp="amber"],
+[data-lamp="amber"] {
+  --hifi-lamp: #FFA834;
+  --hifi-lamp-bright: #FFD98E;
+  --hifi-lamp-dim: #BD6C0C;
+  --hifi-lamp-text-light: #7B3E00; /* >= 4.6:1 on #C4C0B6, >= 5.7:1 on #D8D5CD */
+  --hifi-lamp-text-dark: #FFBC5C;  /* >= 10.0:1 on #141B25, >= 11.0:1 on #0A1118 */
+  --hifi-lamp-glow: rgba(255, 168, 52, 0.34);
+  --hifi-lamp-glow-strong: rgba(255, 168, 52, 0.56);
+  --hifi-lamp-subtle: rgba(255, 168, 52, 0.14);
+  --hifi-lamp-border: #6E4412;
+}
+
+/* Explicit Silverface Finish */
+:root[data-finish="silverface"],
+[data-finish="silverface"] {
+  color-scheme: light;
+  --hifi-bg: #D8D5CD;
+  --hifi-bg-alt: #CBC7BE;
+  --hifi-surface: #E4E1DA;
+  --hifi-surface-hover: #ECEAE3;
+  --hifi-surface-recessed: #C4C0B6;
+  --hifi-text: #15181C;
+  --hifi-text-muted: #3C424A;
+  --hifi-text-subtle: #4A515B;
+  --hifi-border: #76736C;
+  --hifi-border-strong: #53514B;
+  --hifi-highlight: rgba(255, 255, 255, 0.74);
+  --hifi-shadow: rgba(17, 20, 24, 0.22);
+  --hifi-glass-bg: #0A1118;
+  --hifi-glass-bg-deep: #060B11;
+  --hifi-lamp-text: var(--hifi-lamp-text-light);
+  --hifi-lamp-surface: #0F1822;
+  --hifi-danger-text: #A81A17;
+  --hifi-danger-surface: #F7E1E0;
+  --hifi-danger-border: #B32622;
+  --hifi-ok-text: #085427; /* >= 5.0:1 on recessed #C4C0B6, >= 6.2:1 on #D8D5CD */
+  --hifi-warn-text: #703A00; /* >= 5.0:1 on recessed #C4C0B6, >= 6.2:1 on #D8D5CD */
+  --hifi-accent-btn-bg: #1B232D;
+  --hifi-accent-btn-hover: #263140;
+  --hifi-accent-btn-text: #F2F6FA;
+  --hifi-focus: var(--hifi-lamp-text-light);
+  --hifi-fader-slot: #23272D;
+  --hifi-fader-track-border: #5E5C56;
+  --hifi-fader-cap-top: #F2F0EB;
+  --hifi-fader-cap-mid: #D1CEC6;
+  --hifi-fader-cap-bot: #A9A69E;
+  --hifi-fader-cap-border: #3B3E44;
+  --hifi-scrollbar-thumb: #65625B;
+  --hifi-scrollbar-track: #C7C3BA;
+}
+
+/* McIntosh Glossy Obsidian Black Glass Studio Finish */
+:root[data-finish="blackglass"],
+[data-finish="blackglass"] {
+  color-scheme: dark;
+  --hifi-bg: #0A0D12;
+  --hifi-bg-alt: #10151E;
+  --hifi-surface: #141B25;
+  --hifi-surface-hover: #1C2533;
+  --hifi-surface-recessed: #080C12;
+  --hifi-text: #EDF2F7;
+  --hifi-text-muted: #99A8BA;
+  --hifi-text-subtle: #8898AC;
+  --hifi-border: #3E4F65;
+  --hifi-border-strong: #5B718C;
+  --hifi-highlight: rgba(215, 232, 250, 0.12);
+  --hifi-shadow: rgba(0, 0, 0, 0.6);
+  --hifi-glass-bg: #060B11;
+  --hifi-glass-bg-deep: #03060A;
+  --hifi-lamp-text: var(--hifi-lamp-text-dark);
+  --hifi-lamp-surface: #07101A;
+  --hifi-danger-text: #FF7B78;
+  --hifi-danger-surface: #2B1114;
+  --hifi-danger-border: #D94542;
+  --hifi-ok-text: #3BE081;
+  --hifi-warn-text: #FFC266;
+  --hifi-accent-btn-bg: #202D3D;
+  --hifi-accent-btn-hover: #2A3B50;
+  --hifi-accent-btn-text: #F2F7FC;
+  --hifi-focus: var(--hifi-lamp-bright);
+  --hifi-fader-slot: #04070B;
+  --hifi-fader-track-border: #485B73;
+  --hifi-fader-cap-top: #E6ECF2;
+  --hifi-fader-cap-mid: #B4C0CE;
+  --hifi-fader-cap-bot: #7F8E9F;
+  --hifi-fader-cap-border: #1C2530;
+  --hifi-scrollbar-thumb: #667C96;
+  --hifi-scrollbar-track: #0C1118;
+}
+
+/* ============================================================================
+ * Base Layer
+ * ============================================================================ */
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--hifi-bg);
+    color: var(--hifi-text);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    overflow: hidden;
+    background-color: #161311;
+    color: var(--hifi-text);
+  }
+
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+    color: inherit;
+  }
+
+  :where(button, a, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--hifi-focus);
+    outline-offset: 2px;
+  }
+}
+
+/* ============================================================================
+ * Hardware Animations (Opt-in via prefers-reduced-motion: no-preference)
+ * Strictly WCAG 2.3.1 compliant: smooth continuous rotation / fades, zero >3Hz flicker
+ * ============================================================================ */
+
+@keyframes hifi-spin-vinyl {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes hifi-spin-reel {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(-360deg);
+  }
+}
+
+@keyframes hifi-lamp-rise {
+  from {
+    opacity: 0.25;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .hifi-vinyl-spinning {
+    animation: hifi-spin-vinyl 4.2s linear infinite;
+  }
+
+  .hifi-reel-spinning {
+    animation: hifi-spin-reel 3.4s linear infinite;
+  }
+
+  .hifi-reel-spinning-fast {
+    animation: hifi-spin-reel 1.15s linear infinite;
+  }
+
+  .hifi-warmup-fade {
+    animation: hifi-lamp-rise 0.85s ease-out both;
+  }
+}
+
+[data-motion="off"] .hifi-vinyl-spinning,
+[data-motion="off"] .hifi-reel-spinning,
+[data-motion="off"] .hifi-reel-spinning-fast {
+  animation: none !important;
+}
+
+/* ============================================================================
+ * Shared Hi-Fi Faceplate, Cabinet & Control Components
+ * ============================================================================ */
+
+@layer components {
+  /* ---- Chassis Outer Shell & Oiled American Walnut Cabinet ---- */
+
+  .hifi-chassis-root {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100dvh;
+    max-height: 100dvh;
+    overflow: hidden;
+    color: var(--hifi-text);
+    background-color: var(--hifi-bg);
+  }
+
+  .hifi-cabinet-frame {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0%;
+    min-height: 0;
+    width: 100%;
+    overflow: hidden;
+  }
+
+  .hifi-cabinet-body {
+    display: flex;
+    flex: 1 1 0%;
+    min-height: 0;
+    width: 100%;
+    overflow: hidden;
+  }
+
+  .hifi-cabinet-louver,
+  .hifi-cabinet-cheek,
+  .hifi-cabinet-nameplate {
+    display: none;
+  }
+
+  /* Faceplate surface — Silverface fine horizontal brushed aluminum grain */
+  .hifi-faceplate {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0%;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    color: var(--hifi-text);
+    background-color: var(--hifi-bg);
+    background-image:
+      repeating-linear-gradient(
+        180deg,
+        rgba(255, 255, 255, 0.14) 0px,
+        rgba(255, 255, 255, 0.14) 1px,
+        rgba(0, 0, 0, 0.025) 1px,
+        rgba(0, 0, 0, 0.025) 2px,
+        transparent 2px,
+        transparent 4px
+      ),
+      linear-gradient(
+        180deg,
+        #DFDCD5 0%,
+        #D8D5CD 18%,
+        #D2CFC7 54%,
+        #CBC7BE 100%
+      );
+    box-shadow:
+      inset 0 1px 0 var(--hifi-highlight),
+      inset 0 -1px 0 rgba(0, 0, 0, 0.18);
+  }
+
+  /* Black Glass Studio faceplate — Glossy obsidian glass + brushed aluminum side rails */
+  [data-finish="blackglass"] .hifi-faceplate {
+    background-color: var(--hifi-bg);
+    background-image:
+      linear-gradient(
+        125deg,
+        rgba(255, 255, 255, 0.04) 0%,
+        rgba(255, 255, 255, 0.012) 26%,
+        transparent 48%,
+        rgba(255, 255, 255, 0.018) 100%
+      ),
+      linear-gradient(
+        180deg,
+        #111722 0%,
+        #0B0F16 20%,
+        #0A0D12 72%,
+        #0F141D 100%
+      );
+    box-shadow:
+      inset 0 1px 0 rgba(205, 224, 245, 0.16),
+      inset 2px 0 0 rgba(190, 208, 226, 0.22),
+      inset -2px 0 0 rgba(190, 208, 226, 0.22),
+      inset 0 -1px 0 rgba(0, 0, 0, 0.65);
+  }
+
+  /* Oiled American Walnut Cabinet on >= 768px when enabled */
+  @media (min-width: 768px) {
+    .hifi-chassis-root[data-cabinet="on"] {
+      padding: 0.625rem 0.875rem;
+      background:
+        radial-gradient(ellipse at 50% 0%, #2B2420 0%, #171311 58%, #0E0B0A 100%);
+    }
+
+    .hifi-chassis-root[data-cabinet="on"] .hifi-cabinet-frame {
+      max-width: 1560px;
+      margin-inline: auto;
+      border-radius: 0.625rem;
+      border: 1px solid #5B3821;
+      background-color: var(--hifi-walnut-base);
+      box-shadow:
+        0 20px 44px rgba(0, 0, 0, 0.68),
+        0 2px 0 rgba(255, 255, 255, 0.08) inset,
+        0 0 0 1px rgba(10, 6, 4, 0.85);
+    }
+
+    /* Top oiled walnut lip + slotted cooling louver grille */
+    .hifi-chassis-root[data-cabinet="on"] .hifi-cabinet-louver {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      height: 1.5rem;
+      flex-shrink: 0;
+      padding-inline: 1.25rem;
+      background:
+        linear-gradient(
+          180deg,
+          var(--hifi-walnut-highlight) 0%,
+          var(--hifi-walnut-mid) 35%,
+          var(--hifi-walnut-base) 100%
+        );
+      border-bottom: 1px solid #1C0E06;
+    }
+
+    .hifi-louver-slots {
+      flex: 1 1 0%;
+      height: 0.5rem;
+      border-radius: 2px;
+      border: 1px solid rgba(255, 214, 170, 0.14);
+      background:
+        repeating-linear-gradient(
+          90deg,
+          #100B08 0px,
+          #100B08 10px,
+          #2F241D 10px,
+          #2F241D 14px
+        );
+      box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.85);
+    }
+
+    /* Left & Right Oiled American Walnut Side Cheeks */
+    .hifi-chassis-root[data-cabinet="on"] .hifi-cabinet-cheek {
+      display: block;
+      width: 1.5rem;
+      flex-shrink: 0;
+      position: relative;
+      background-color: var(--hifi-walnut-mid);
+      background-image:
+        repeating-linear-gradient(
+          90deg,
+          rgba(26, 12, 5, 0.45) 0px,
+          rgba(26, 12, 5, 0.45) 2px,
+          rgba(108, 63, 34, 0.28) 2px,
+          rgba(108, 63, 34, 0.28) 5px,
+          rgba(42, 21, 10, 0.4) 5px,
+          rgba(42, 21, 10, 0.4) 9px,
+          rgba(92, 53, 28, 0.22) 9px,
+          rgba(92, 53, 28, 0.22) 13px
+        ),
+        linear-gradient(
+          180deg,
+          rgba(255, 200, 145, 0.11) 0%,
+          rgba(0, 0, 0, 0.04) 50%,
+          rgba(0, 0, 0, 0.28) 100%
+        );
+    }
+
+    .hifi-chassis-root[data-cabinet="on"] .hifi-cabinet-cheek-left {
+      border-right: 2px solid #1B0D06;
+      box-shadow:
+        inset 2px 0 0 rgba(164, 104, 62, 0.35),
+        inset -3px 0 6px rgba(0, 0, 0, 0.55);
+    }
+
+    .hifi-chassis-root[data-cabinet="on"] .hifi-cabinet-cheek-right {
+      border-left: 2px solid #1B0D06;
+      box-shadow:
+        inset -2px 0 0 rgba(164, 104, 62, 0.35),
+        inset 3px 0 6px rgba(0, 0, 0, 0.55);
+    }
+
+    /* Machined Receiver Bottom Nameplate Strip */
+    .hifi-chassis-root[data-cabinet="on"] .hifi-cabinet-nameplate {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      height: 1.875rem;
+      flex-shrink: 0;
+      padding-inline: 1.25rem;
+      background:
+        linear-gradient(
+          180deg,
+          #2E190C 0%,
+          #3D2212 45%,
+          #241208 100%
+        );
+      border-top: 1px solid #180C05;
+      color: #E7D9C6;
+    }
+  }
+
+  @media (min-width: 1024px) {
+    .hifi-chassis-root[data-cabinet="on"] .hifi-cabinet-cheek {
+      width: 2rem;
+    }
+  }
+
+  /* ---- Panels & Smoked Backlit Glass Instrument Bays ---- */
+
+  .hifi-panel {
+    background-color: var(--hifi-surface);
+    color: var(--hifi-text);
+    border: 1px solid var(--hifi-border);
+    border-radius: 0.375rem;
+    box-shadow:
+      inset 0 1px 0 var(--hifi-highlight),
+      0 1px 2px var(--hifi-shadow);
+  }
+
+  .hifi-panel-recessed {
+    background-color: var(--hifi-surface-recessed);
+    color: var(--hifi-text);
+    border: 1px solid var(--hifi-border);
+    border-radius: 0.375rem;
+    box-shadow:
+      inset 0 2px 4px var(--hifi-shadow),
+      inset 0 -1px 0 var(--hifi-highlight);
+  }
+
+  .hifi-glass-bay {
+    position: relative;
+    background-color: var(--hifi-glass-bg);
+    background-image:
+      linear-gradient(
+        165deg,
+        rgba(255, 255, 255, 0.055) 0%,
+        rgba(255, 255, 255, 0.015) 28%,
+        transparent 52%
+      ),
+      radial-gradient(
+        ellipse at 50% 0%,
+        var(--hifi-lamp-subtle) 0%,
+        transparent 72%
+      );
+    color: var(--hifi-glass-text);
+    border: 1px solid var(--hifi-glass-border);
+    border-radius: 0.375rem;
+    box-shadow:
+      inset 0 2px 10px rgba(0, 0, 0, 0.85),
+      inset 0 0 0 1px rgba(255, 255, 255, 0.05),
+      0 1px 0 var(--hifi-highlight);
+    /* Re-scope ALL finish-dependent semantic tokens inside dark smoked glass so
+     * nested .hifi-btn, .hifi-badge, .hifi-badge-danger, and status ink stay AA+ */
+    --hifi-bg: var(--hifi-glass-bg);
+    --hifi-bg-alt: var(--hifi-glass-bg-deep);
+    --hifi-surface: #121D29;
+    --hifi-surface-hover: #1B2A3B;
+    --hifi-surface-recessed: #081018;
+    --hifi-text: var(--hifi-glass-text);
+    --hifi-text-muted: var(--hifi-glass-muted);
+    --hifi-text-subtle: #8FA4BA;
+    --hifi-border: #33485E;
+    --hifi-border-strong: #4F6882;
+    --hifi-highlight: rgba(215, 234, 252, 0.12);
+    --hifi-shadow: rgba(0, 0, 0, 0.65);
+    --hifi-lamp-text: var(--hifi-lamp-text-dark);
+    --hifi-danger-text: #FF7B78;
+    --hifi-danger-surface: #2B1114;
+    --hifi-danger-border: #D94542;
+    --hifi-ok-text: #3BE081;
+    --hifi-warn-text: #FFC266;
+    --hifi-accent-btn-bg: #1B2A3B;
+    --hifi-accent-btn-hover: #25384E;
+    --hifi-accent-btn-text: #F2F7FC;
+    --hifi-focus: var(--hifi-lamp-bright);
+  }
+
+  /* ---- Typography Utilities ---- */
+
+  .hifi-engraved {
+    font-family: var(--font-engraved);
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    font-weight: 600;
+  }
+
+  .hifi-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* ---- Tactile Machined Buttons & Latching Pushbuttons ---- */
+
+  .hifi-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    min-height: 2.25rem;
+    min-width: 2.25rem;
+    padding: 0.375rem 0.75rem;
+    border-radius: 0.25rem;
+    border: 1px solid var(--hifi-border-strong);
+    background-color: var(--hifi-surface);
+    background-image: linear-gradient(
+      180deg,
+      var(--hifi-highlight) 0%,
+      transparent 48%,
+      rgba(0, 0, 0, 0.07) 100%
+    );
+    color: var(--hifi-text);
+    font-family: var(--font-engraved);
+    font-weight: 600;
+    font-size: 0.875rem;
+    line-height: 1.15;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    white-space: nowrap;
+    cursor: pointer;
+    user-select: none;
+    box-shadow:
+      inset 0 1px 0 var(--hifi-highlight),
+      0 1px 2px var(--hifi-shadow);
+    transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease, transform 80ms ease;
+  }
+
+  .hifi-btn:hover:not(:disabled) {
+    background-color: var(--hifi-surface-hover);
+    border-color: var(--hifi-text-muted);
+  }
+
+  .hifi-btn:active:not(:disabled) {
+    transform: translateY(1px);
+    box-shadow: inset 0 2px 3px var(--hifi-shadow);
+  }
+
+  .hifi-btn:disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
+  }
+
+  .hifi-btn-primary {
+    background-color: var(--hifi-accent-btn-bg);
+    background-image: linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.14) 0%,
+      transparent 52%,
+      rgba(0, 0, 0, 0.22) 100%
+    );
+    color: var(--hifi-accent-btn-text);
+    border-color: var(--hifi-border-strong);
+  }
+
+  .hifi-btn-primary:hover:not(:disabled) {
+    background-color: var(--hifi-accent-btn-hover);
+    border-color: var(--hifi-lamp);
+  }
+
+  /* Backlit illuminated lamp button (always dark smoked glass cap so cyan/amber text is >9:1) */
+  .hifi-btn-lamp {
+    background-color: var(--hifi-lamp-surface);
+    background-image: linear-gradient(
+      180deg,
+      var(--hifi-lamp-subtle) 0%,
+      rgba(0, 0, 0, 0.18) 100%
+    );
+    color: var(--hifi-lamp-bright);
+    border-color: var(--hifi-lamp);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.16),
+      0 0 10px var(--hifi-lamp-glow),
+      0 1px 2px var(--hifi-shadow);
+  }
+
+  .hifi-btn-lamp:hover:not(:disabled) {
+    background-color: #132231;
+    border-color: var(--hifi-lamp-bright);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.22),
+      0 0 14px var(--hifi-lamp-glow-strong);
+  }
+
+  .hifi-btn-danger {
+    background-color: var(--hifi-danger-surface);
+    background-image: linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.18) 0%,
+      transparent 50%,
+      rgba(0, 0, 0, 0.08) 100%
+    );
+    color: var(--hifi-danger-text);
+    border-color: var(--hifi-danger-border);
+  }
+
+  .hifi-btn-danger:hover:not(:disabled) {
+    border-color: var(--hifi-peak);
+    box-shadow: 0 0 8px var(--hifi-peak-glow);
+  }
+
+  .hifi-btn-ghost {
+    background-color: transparent;
+    background-image: none;
+    border-color: transparent;
+    box-shadow: none;
+    color: var(--hifi-text);
+  }
+
+  .hifi-btn-ghost:hover:not(:disabled) {
+    background-color: var(--hifi-surface-recessed);
+    border-color: var(--hifi-border);
+  }
+
+  /* Mechanical latching pushbutton with illuminated LED pip on active / aria-pressed="true" */
+  .hifi-btn-latch {
+    position: relative;
+    padding-left: 0.625rem;
+  }
+
+  .hifi-btn-latch::before {
+    content: '';
+    display: inline-block;
+    flex-shrink: 0;
+    width: 0.45rem;
+    height: 0.45rem;
+    border-radius: 9999px;
+    background-color: var(--hifi-text-subtle);
+    opacity: 0.45;
+    box-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.55);
+    transition: background-color 140ms ease, box-shadow 140ms ease, opacity 140ms ease;
+  }
+
+  .hifi-btn-latch[aria-pressed="true"],
+  .hifi-btn-latch[aria-selected="true"],
+  .hifi-btn-latch[data-active="true"],
+  .hifi-btn-latch.is-active {
+    background-color: var(--hifi-lamp-surface);
+    background-image: linear-gradient(
+      180deg,
+      rgba(0, 0, 0, 0.35) 0%,
+      var(--hifi-lamp-subtle) 100%
+    );
+    color: var(--hifi-lamp-bright);
+    border-color: var(--hifi-lamp);
+    box-shadow:
+      inset 0 2px 5px rgba(0, 0, 0, 0.65),
+      0 0 8px var(--hifi-lamp-glow);
+  }
+
+  .hifi-btn-latch[aria-pressed="true"]::before,
+  .hifi-btn-latch[aria-selected="true"]::before,
+  .hifi-btn-latch[data-active="true"]::before,
+  .hifi-btn-latch.is-active::before {
+    background-color: var(--hifi-lamp-bright);
+    opacity: 1;
+    box-shadow:
+      0 0 6px var(--hifi-lamp),
+      0 0 10px var(--hifi-lamp-glow-strong);
+  }
+
+  @media (pointer: coarse) {
+    .hifi-btn {
+      min-height: 2.75rem;
+      min-width: 2.75rem;
+    }
+  }
+
+  /* ---- Recessed Form Inputs & Selects ---- */
+
+  .hifi-input {
+    min-height: 2.25rem;
+    padding: 0.375rem 0.625rem;
+    border-radius: 0.25rem;
+    border: 1px solid var(--hifi-border-strong);
+    background-color: var(--hifi-surface-recessed);
+    color: var(--hifi-text);
+    font-family: var(--font-sans);
+    font-size: 0.875rem;
+    box-shadow: inset 0 1px 3px var(--hifi-shadow);
+    transition: border-color 120ms ease, box-shadow 120ms ease;
+  }
+
+  .hifi-input::placeholder {
+    color: var(--hifi-text-muted);
+    opacity: 0.85;
+  }
+
+  .hifi-input:focus-visible {
+    outline: 2px solid var(--hifi-focus);
+    outline-offset: 2px;
+    border-color: var(--hifi-focus);
+  }
+
+  @media (pointer: coarse) {
+    .hifi-input {
+      min-height: 2.75rem;
+    }
+  }
+
+  /* ---- Native Machined-Aluminum Range Faders (.hifi-fader & .hifi-fader-lamp) ----
+   * Follows Modern Web Guidance:
+   * - block-size >= 2.5rem (40px+ touch hit area)
+   * - SEPARATE ::-webkit-slider-* and ::-moz-range-* rules (NEVER comma-combined!)
+   * - Uses --slider-progress (e.g. "65%") for WebKit active fill
+   * - High-contrast >= 3:1 track & crisp :focus-visible outline
+   * ---------------------------------------------------------------------------- */
+
+  .hifi-fader,
+  .hifi-fader-lamp {
+    --slider-progress: 0%;
+    appearance: none;
+    -webkit-appearance: none;
+    display: block;
+    width: 100%;
+    block-size: 2.5rem;
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    cursor: pointer;
+  }
+
+  .hifi-fader:disabled,
+  .hifi-fader-lamp:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .hifi-fader:focus-visible,
+  .hifi-fader-lamp:focus-visible {
+    outline: 2px solid var(--hifi-focus);
+    outline-offset: 2px;
+    border-radius: 0.25rem;
+  }
+
+  /* WebKit Track — Standard brushed fader */
+  .hifi-fader::-webkit-slider-runnable-track {
+    height: 0.5rem;
+    border-radius: 0.25rem;
+    border: 1px solid var(--hifi-fader-track-border);
+    background: linear-gradient(
+      90deg,
+      var(--hifi-lamp-dim) 0%,
+      var(--hifi-lamp) var(--slider-progress),
+      var(--hifi-fader-slot) var(--slider-progress),
+      var(--hifi-fader-slot) 100%
+    );
+    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.7);
+  }
+
+  /* WebKit Track — Illuminated Lamp Fader */
+  .hifi-fader-lamp::-webkit-slider-runnable-track {
+    height: 0.5rem;
+    border-radius: 0.25rem;
+    border: 1px solid var(--hifi-lamp);
+    background: linear-gradient(
+      90deg,
+      var(--hifi-lamp) 0%,
+      var(--hifi-lamp-bright) var(--slider-progress),
+      var(--hifi-fader-slot) var(--slider-progress),
+      var(--hifi-fader-slot) 100%
+    );
+    box-shadow:
+      inset 0 1px 3px rgba(0, 0, 0, 0.78),
+      0 0 8px var(--hifi-lamp-glow);
+  }
+
+  /* WebKit Thumb — Machined Brushed Aluminum Fader Cap */
+  .hifi-fader::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 1.125rem;
+    height: 1.75rem;
+    margin-top: -0.6875rem;
+    border-radius: 0.1875rem;
+    border: 1px solid var(--hifi-fader-cap-border);
+    background:
+      linear-gradient(
+        90deg,
+        transparent 0%,
+        transparent 44%,
+        #181C22 44%,
+        #181C22 56%,
+        transparent 56%,
+        transparent 100%
+      ),
+      linear-gradient(
+        180deg,
+        var(--hifi-fader-cap-top) 0%,
+        var(--hifi-fader-cap-mid) 50%,
+        var(--hifi-fader-cap-bot) 100%
+      );
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.85),
+      0 2px 4px rgba(0, 0, 0, 0.45);
+  }
+
+  .hifi-fader-lamp::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 1.125rem;
+    height: 1.75rem;
+    margin-top: -0.6875rem;
+    border-radius: 0.1875rem;
+    border: 1px solid var(--hifi-fader-cap-border);
+    background:
+      linear-gradient(
+        90deg,
+        transparent 0%,
+        transparent 43%,
+        var(--hifi-lamp) 43%,
+        var(--hifi-lamp) 57%,
+        transparent 57%,
+        transparent 100%
+      ),
+      linear-gradient(
+        180deg,
+        var(--hifi-fader-cap-top) 0%,
+        var(--hifi-fader-cap-mid) 50%,
+        var(--hifi-fader-cap-bot) 100%
+      );
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.85),
+      0 0 6px var(--hifi-lamp-glow),
+      0 2px 4px rgba(0, 0, 0, 0.45);
+  }
+
+  /* Mozilla Track — Standard Fader (SEPARATE rule!) */
+  .hifi-fader::-moz-range-track {
+    height: 0.5rem;
+    border-radius: 0.25rem;
+    border: 1px solid var(--hifi-fader-track-border);
+    background-color: var(--hifi-fader-slot);
+    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.7);
+  }
+
+  .hifi-fader::-moz-range-progress {
+    height: 0.5rem;
+    border-radius: 0.25rem 0 0 0.25rem;
+    background: linear-gradient(90deg, var(--hifi-lamp-dim), var(--hifi-lamp));
+  }
+
+  /* Mozilla Track — Lamp Fader (SEPARATE rule!) */
+  .hifi-fader-lamp::-moz-range-track {
+    height: 0.5rem;
+    border-radius: 0.25rem;
+    border: 1px solid var(--hifi-lamp);
+    background-color: var(--hifi-fader-slot);
+    box-shadow:
+      inset 0 1px 3px rgba(0, 0, 0, 0.78),
+      0 0 8px var(--hifi-lamp-glow);
+  }
+
+  .hifi-fader-lamp::-moz-range-progress {
+    height: 0.5rem;
+    border-radius: 0.25rem 0 0 0.25rem;
+    background: linear-gradient(90deg, var(--hifi-lamp), var(--hifi-lamp-bright));
+  }
+
+  /* Mozilla Thumb (SEPARATE rules!) */
+  .hifi-fader::-moz-range-thumb {
+    width: 1.125rem;
+    height: 1.75rem;
+    border-radius: 0.1875rem;
+    border: 1px solid var(--hifi-fader-cap-border);
+    background:
+      linear-gradient(
+        90deg,
+        transparent 0%,
+        transparent 44%,
+        #181C22 44%,
+        #181C22 56%,
+        transparent 56%,
+        transparent 100%
+      ),
+      linear-gradient(
+        180deg,
+        var(--hifi-fader-cap-top) 0%,
+        var(--hifi-fader-cap-mid) 50%,
+        var(--hifi-fader-cap-bot) 100%
+      );
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.85),
+      0 2px 4px rgba(0, 0, 0, 0.45);
+  }
+
+  .hifi-fader-lamp::-moz-range-thumb {
+    width: 1.125rem;
+    height: 1.75rem;
+    border-radius: 0.1875rem;
+    border: 1px solid var(--hifi-fader-cap-border);
+    background:
+      linear-gradient(
+        90deg,
+        transparent 0%,
+        transparent 43%,
+        var(--hifi-lamp) 43%,
+        var(--hifi-lamp) 57%,
+        transparent 57%,
+        transparent 100%
+      ),
+      linear-gradient(
+        180deg,
+        var(--hifi-fader-cap-top) 0%,
+        var(--hifi-fader-cap-mid) 50%,
+        var(--hifi-fader-cap-bot) 100%
+      );
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.85),
+      0 0 6px var(--hifi-lamp-glow),
+      0 2px 4px rgba(0, 0, 0, 0.45);
+  }
+
+  /* ---- Tuning Dial Transparent Range Overlay (SEPARATE vendor rules) ---- */
+
+  .hifi-dial-range {
+    appearance: none;
+    -webkit-appearance: none;
+    display: block;
+    width: 100%;
+    block-size: 2.75rem;
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    cursor: pointer;
+  }
+
+  .hifi-dial-range:disabled {
+    cursor: default;
+  }
+
+  .hifi-dial-range:focus-visible {
+    outline: 2px solid var(--hifi-lamp-bright);
+    outline-offset: 2px;
+    border-radius: 0.25rem;
+  }
+
+  .hifi-dial-range::-webkit-slider-runnable-track {
+    height: 100%;
+    background: transparent;
+  }
+
+  .hifi-dial-range::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 1.25rem;
+    height: 2.75rem;
+    background: transparent;
+    border: 0;
+  }
+
+  .hifi-dial-range::-moz-range-track {
+    height: 100%;
+    background: transparent;
+  }
+
+  .hifi-dial-range::-moz-range-thumb {
+    width: 1.25rem;
+    height: 2.75rem;
+    background: transparent;
+    border: 0;
+  }
+
+  /* ---- Native <dialog> Modals (.hifi-dialog & .hifi-dialog-danger) ----
+   * Layout display strictly scoped to [open] + modal scroll-lock rules
+   * -------------------------------------------------------------------- */
+
+  .hifi-dialog {
+    margin: auto;
+    padding: 0;
+    width: min(34rem, calc(100% - 1.5rem));
+    max-width: calc(100% - 1.5rem);
+    max-height: calc(100dvh - 2rem);
+    border-radius: 0.5rem;
+    border: 1px solid var(--hifi-border-strong);
+    background-color: var(--hifi-surface);
+    color: var(--hifi-text);
+    box-shadow:
+      0 24px 60px rgba(0, 0, 0, 0.62),
+      inset 0 1px 0 var(--hifi-highlight);
+    overflow: hidden;
+  }
+
+  .hifi-dialog[open] {
+    display: flex;
+    flex-direction: column;
+  }
+
+  dialog:modal {
+    overscroll-behavior: contain;
+  }
+
+  dialog::backdrop {
+    background: rgba(7, 10, 14, 0.78);
+    backdrop-filter: blur(3px);
+    overflow: hidden;
+    overscroll-behavior: contain;
+  }
+
+  .hifi-dialog:modal {
+    overscroll-behavior: contain;
+  }
+
+  .hifi-dialog::backdrop {
+    background: rgba(7, 10, 14, 0.78);
+    backdrop-filter: blur(3px);
+    overflow: hidden;
+    overscroll-behavior: contain;
+  }
+
+  .hifi-dialog-danger {
+    border-color: var(--hifi-danger-border);
+    box-shadow:
+      0 24px 60px rgba(0, 0, 0, 0.68),
+      0 0 0 1px var(--hifi-danger-border),
+      inset 0 3px 0 var(--hifi-peak);
+  }
+
+  /* ---- Scrollable Panes (.hifi-scroll) ---- */
+
+  .hifi-scroll {
+    overflow: auto;
+    scrollbar-gutter: stable;
+    overscroll-behavior: contain;
+    scrollbar-color: var(--hifi-scrollbar-thumb) var(--hifi-scrollbar-track);
+    scrollbar-width: thin;
+  }
+
+  @supports not (scrollbar-color: auto) {
+    .hifi-scroll {
+      scrollbar-width: auto;
+    }
+
+    .hifi-scroll::-webkit-scrollbar {
+      width: 0.5625rem;
+      height: 0.5625rem;
+    }
+
+    .hifi-scroll::-webkit-scrollbar-track {
+      background: var(--hifi-scrollbar-track);
+    }
+
+    .hifi-scroll::-webkit-scrollbar-thumb {
+      background: var(--hifi-scrollbar-thumb);
+      border-radius: 0.25rem;
+      border: 2px solid var(--hifi-scrollbar-track);
+    }
+  }
+
+  /* ---- Engraved Spec Badges & Faceted Jewel Lamps ---- */
+
+  .hifi-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.125rem 0.5rem;
+    border-radius: 0.1875rem;
+    border: 1px solid var(--hifi-border);
+    background-color: var(--hifi-surface-recessed);
+    color: var(--hifi-text);
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 0.75rem;
+    font-weight: 500;
+    line-height: 1.3;
+    letter-spacing: 0.04em;
+    white-space: nowrap;
+  }
+
+  .hifi-badge-lamp {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.125rem 0.5rem;
+    border-radius: 0.1875rem;
+    border: 1px solid var(--hifi-lamp);
+    background-color: var(--hifi-lamp-surface);
+    color: var(--hifi-lamp-bright);
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 0.75rem;
+    font-weight: 600;
+    line-height: 1.3;
+    letter-spacing: 0.04em;
+    white-space: nowrap;
+    box-shadow: 0 0 8px var(--hifi-lamp-glow);
+  }
+
+  .hifi-badge-danger {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.125rem 0.5rem;
+    border-radius: 0.1875rem;
+    border: 1px solid var(--hifi-danger-border);
+    background-color: var(--hifi-danger-surface);
+    color: var(--hifi-danger-text);
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 0.75rem;
+    font-weight: 600;
+    line-height: 1.3;
+    letter-spacing: 0.04em;
+    white-space: nowrap;
+  }
+
+  .hifi-jewel {
+    display: inline-block;
+    flex-shrink: 0;
+    width: 0.5625rem;
+    height: 0.5625rem;
+    border-radius: 9999px;
+    border: 1px solid rgba(0, 0, 0, 0.55);
+    background-color: #39414A;
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.65);
+  }
+
+  .hifi-jewel[data-color="lamp"],
+  .hifi-jewel[data-lit="true"] {
+    background-color: var(--hifi-lamp-bright);
+    background-image: radial-gradient(circle at 35% 32%, #FFFFFF 0%, var(--hifi-lamp) 55%, var(--hifi-lamp-dim) 100%);
+    box-shadow:
+      0 0 6px var(--hifi-lamp),
+      0 0 12px var(--hifi-lamp-glow-strong);
+  }
+
+  .hifi-jewel[data-color="stereo"] {
+    background-color: #6EF2A6;
+    background-image: radial-gradient(circle at 35% 32%, #E9FFF2 0%, var(--hifi-stereo) 55%, #0D7A3C 100%);
+    box-shadow:
+      0 0 6px var(--hifi-stereo),
+      0 0 12px var(--hifi-stereo-glow);
+  }
+
+  .hifi-jewel[data-color="amber"] {
+    background-color: #FFD98E;
+    background-image: radial-gradient(circle at 35% 32%, #FFF7E6 0%, var(--hifi-amber-jewel) 55%, #A65A00 100%);
+    box-shadow:
+      0 0 6px var(--hifi-amber-jewel),
+      0 0 12px var(--hifi-amber-jewel-glow);
+  }
+
+  .hifi-jewel[data-color="red"] {
+    background-color: #FF8A88;
+    background-image: radial-gradient(circle at 35% 32%, #FFEAEA 0%, var(--hifi-peak-bright) 55%, #9B1614 100%);
+    box-shadow:
+      0 0 6px var(--hifi-peak-bright),
+      0 0 12px var(--hifi-peak-glow);
+  }
+
+  .hifi-jewel[data-lit="false"],
+  .hifi-jewel[data-color="off"] {
+    background-color: #363C44;
+    background-image: radial-gradient(circle at 35% 30%, #525B66 0%, #262B31 100%);
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.72);
+  }
+}

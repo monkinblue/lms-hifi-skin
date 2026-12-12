@@ -1,0 +1,17 @@
+<?xml version='1.0' standalone='yes'?>
+<extensions>
+  <id>84b24eb9-9665-48db-a120-070fee0ccd31</id>
+  <name>PLUGIN_HIFISKIN</name>
+  <description>PLUGIN_HIFISKIN_DESC</description>
+  <module>Plugins::HiFiSkin::Plugin</module>
+  <version>1.0.0</version>
+  <creator>monkinblue</creator>
+  <homepageURL>https://github.com/monkinblue/lms-hifi-skin</homepageURL>
+  <defaultState>enabled</defaultState>
+  <type>2</type>
+  <targetApplication>
+    <id>SlimServer</id>
+    <minVersion>8.0.0</minVersion>
+    <maxVersion>*</maxVersion>
+  </targetApplication>
+</extensions>
