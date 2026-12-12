@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<extensions>
+  <details>
+    <title lang="EN">Silverface Hi-Fi Skin Repository</title>
+  </details>
+  <plugins>
+    <plugin name="HiFiSkin" version="1.0.0" minTarget="8.0.0" maxTarget="*">
+      <title lang="EN">Silverface Hi-Fi Skin</title>
+      <desc lang="EN">1970s Silverface Hi-Fi receiver and analog VU meter web skin for Lyrion Music Server.</desc>
+      <url>https://github.com/monkinblue/lms-hifi-skin/releases/download/v1.0.0/HiFiSkin-1.0.0.zip</url>
+      <sha>2b55d88912bbbd1bcd7d5a47997a010d8c6bfa60</sha>
+      <creator>monkinblue</creator>
+      <link>https://github.com/monkinblue/lms-hifi-skin</link>
+      <category>skin</category>
+    </plugin>
+  </plugins>
+</extensions>
