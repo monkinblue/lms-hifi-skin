@@ -42,14 +42,12 @@ my $log = Slim::Utils::Log->addLogCategory({
 
 my $serverprefs = preferences('server');
 
-# Matches /hifi without trailing slash so query strings (e.g. ?demo=1) redirect cleanly.
-my $HIFI_BARE_RE         = qr{^/hifi$}i;
+# Matches /hifi without trailing slash so query strings (e.g. ?demo=1, ?player=...) redirect cleanly.
+my $HIFI_BARE_RE      = qr{^/hifi$}i;
 # Fallback static asset handler in case bundled assets are requested under /hifi/assets/.
-my $HIFI_ASSETS_RE       = qr{^/hifi/assets/(.+)$}i;
+my $HIFI_ASSETS_RE    = qr{^/hifi/assets/(.+)$}i;
 # Fallback for top-level non-HTML skin files (e.g. /hifi/favicon.svg or /hifi/manifest.webmanifest).
-my $HIFI_TOP_ASSET_RE    = qr{^/hifi/([^/]+\.(?:svg|png|ico|webmanifest|json))$}i;
-# Root fallback for font/media assets if Silverface Hi-Fi is selected as the default LMS skin.
-my $ROOT_STATIC_ASSET_RE = qr{^/assets/(.+\.(?:woff2?|ttf|otf|eot|svg|png|jpe?g|gif|webp|ico|json|webmanifest|map))$}i;
+my $HIFI_TOP_ASSET_RE = qr{^/hifi/([^/]+\.(?:svg|png|jpe?g|ico|webmanifest|json))$}i;
 
 my %MIME_TYPES = (
 	'html'        => 'text/html; charset=utf-8',
@@ -93,9 +91,9 @@ sub initPlugin {
 	$class->SUPER::initPlugin(@_);
 
 	if (main::WEBUI()) {
-		Slim::Control::Request::executeRequest(undef, [ 'artworkspec', 'add', '300x300_f', 'Silverface Hi-Fi Skin' ]);
+		Slim::Control::Request::executeRequest(undef, [ 'artworkspec', 'add', '300x300_o', 'Silverface Hi-Fi Skin' ]);
 		if ($serverprefs->get('precacheHiDPIArtwork')) {
-			Slim::Control::Request::executeRequest(undef, [ 'artworkspec', 'add', '600x600_f', 'Silverface Hi-Fi Skin (HiDPI)' ]);
+			Slim::Control::Request::executeRequest(undef, [ 'artworkspec', 'add', '600x600_o', 'Silverface Hi-Fi Skin (HiDPI)' ]);
 		}
 	}
 
@@ -108,11 +106,11 @@ sub webPages {
 	# Redirect /hifi -> /hifi/ while preserving query parameters (e.g. /hifi?demo=1).
 	Slim::Web::Pages->addRawFunction($HIFI_BARE_RE, \&_handleBareRedirect);
 
-	# Serve /hifi/assets/*, top-level /hifi/*.{svg,png,ico,webmanifest,json}, and root /assets/*
-	# with explicit MIME types and binary-safe I/O so fonts and icons never 404.
+	# Serve /hifi/assets/* and top-level /hifi/*.{svg,png,jpg,ico,webmanifest,json}
+	# with explicit MIME types and binary-safe I/O (scoped strictly under /hifi/ to avoid
+	# colliding with other installed LMS skins).
 	Slim::Web::Pages->addRawFunction($HIFI_ASSETS_RE, \&_handleHifiAsset);
 	Slim::Web::Pages->addRawFunction($HIFI_TOP_ASSET_RE, \&_handleHifiTopAsset);
-	Slim::Web::Pages->addRawFunction($ROOT_STATIC_ASSET_RE, \&_handleRootAsset);
 }
 
 sub _handleBareRedirect {
@@ -156,23 +154,6 @@ sub _handleHifiTopAsset {
 	my $path = $response->request->uri->path || '';
 	if ($path =~ $HIFI_TOP_ASSET_RE) {
 		_serveStaticFile($httpClient, $response, [ $HIFI_HTML_DIR ], $1, 'public, max-age=3600');
-		return;
-	}
-
-	_sendTextError($httpClient, $response, RC_NOT_FOUND, 'Not Found');
-}
-
-sub _handleRootAsset {
-	my ($httpClient, $response) = @_;
-	return unless $httpClient && $httpClient->connected;
-
-	my $path = $response->request->uri->path || '';
-	if ($path =~ $ROOT_STATIC_ASSET_RE) {
-		my @dirs = (
-			catdir($HIFI_HTML_DIR, 'assets'),
-			catdir($HIFI_HTML_DIR, 'html', 'assets'),
-		);
-		_serveStaticFile($httpClient, $response, \@dirs, $1, 'public, max-age=31536000, immutable');
 		return;
 	}
 
@@ -246,7 +227,7 @@ sub _serveStaticFile {
 	$response->header('X-Content-Type-Options' => 'nosniff');
 
 	my $ifNoneMatch = $request->header('If-None-Match');
-	if (defined $ifNoneMatch && ($ifNoneMatch eq $etag || $ifNoneMatch eq '*')) {
+	if (_etagMatches($ifNoneMatch, $etag)) {
 		my $empty = '';
 		$response->code(RC_NOT_MODIFIED);
 		Slim::Web::HTTP::addHTTPResponse($httpClient, $response, \$empty, 1, 0);
@@ -277,6 +258,25 @@ sub _serveStaticFile {
 
 	$response->content_length(length($bytes));
 	Slim::Web::HTTP::addHTTPResponse($httpClient, $response, \$bytes, 1, 0);
+}
+
+sub _etagMatches {
+	my ($ifNoneMatch, $etag) = @_;
+	return 0 unless defined $ifNoneMatch && length $ifNoneMatch;
+	return 1 if $ifNoneMatch =~ /^\s*\*\s*$/;
+
+	# RFC 7232 weak comparison across comma-separated entity-tags (handles W/"..." from proxies/CDNs)
+	(my $normTarget = defined $etag ? $etag : '') =~ s/^\s*(?:W\/)?//i;
+	$normTarget =~ s/\s+$//;
+	return 0 unless length $normTarget;
+
+	for my $token (split /,/, $ifNoneMatch) {
+		$token =~ s/^\s+|\s+$//g;
+		return 1 if $token eq '*';
+		(my $normToken = $token) =~ s/^(?:W\/)//i;
+		return 1 if $normToken eq $normTarget;
+	}
+	return 0;
 }
 
 sub _isWithinDirectory {

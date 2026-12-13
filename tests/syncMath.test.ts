@@ -105,9 +105,16 @@ describe('Multi-Room Speaker Zone Sync, Proportional Volume & Room Presets', () 
     expect(removePlan.toSync).toEqual([]);
 
     const switchPlan = planLeaderSwitch(players, ['p1', 'p2'], 'p2');
+    // P0 non-disruptive leader switch: never unsyncs or interrupts already-synced peers!
     expect(switchPlan.effectiveLeaderId).toBe('p2');
-    expect(switchPlan.toUnsync).toContain('p2');
-    expect(switchPlan.toSync).toEqual([{ leaderPlayerId: 'p2', joiningPlayerId: 'p1' }]);
+    expect(switchPlan.toUnsync).toEqual([]);
+    expect(switchPlan.toSync).toEqual([]);
+
+    // Including an unsynced member syncs ONLY that member onto the new leader without unsyncing p1/p2
+    const expandSwitchPlan = planLeaderSwitch(players, ['p1', 'p2', 'p3'], 'p2');
+    expect(expandSwitchPlan.effectiveLeaderId).toBe('p2');
+    expect(expandSwitchPlan.toUnsync).toEqual([]);
+    expect(expandSwitchPlan.toSync).toEqual([{ leaderPlayerId: 'p2', joiningPlayerId: 'p3' }]);
   });
 
   it('plans Group All and Ungroup All operations cleanly', () => {
@@ -153,6 +160,47 @@ describe('Multi-Room Speaker Zone Sync, Proportional Volume & Room Presets', () 
       listening: 40,
       living: 40,
     });
+
+    // P1 muted-member exclusion: muted room excluded so nudging master UP never slashes unmuted rooms or unmutes muted rooms
+    const withMuted = computeProportionalGroupVolumes(
+      { listening: 60, living: 40, mutedRoom: 10 },
+      55,
+      new Set(['mutedRoom']),
+    );
+    expect(withMuted).toEqual({
+      listening: 64,
+      living: 46,
+    });
+    expect('mutedRoom' in withMuted).toBe(false);
+  });
+
+  it('excludes muted members from buildSyncGroups averageVolume', () => {
+    const players: Player[] = [
+      makePlayer({
+        id: 'p1',
+        name: 'Listening Room',
+        volume: 60,
+        muted: false,
+        syncSlaves: ['p2', 'p3'],
+      }),
+      makePlayer({
+        id: 'p2',
+        name: 'Living Room',
+        volume: 40,
+        muted: false,
+        syncMaster: 'p1',
+      }),
+      makePlayer({
+        id: 'p3',
+        name: 'Dining Room',
+        volume: 0,
+        muted: true,
+        syncMaster: 'p1',
+      }),
+    ];
+    const groups = buildSyncGroups(players, 'p1');
+    // Average of unmuted members (60, 40) = 50, NOT diluted by muted 0% room
+    expect(groups[0].averageVolume).toBe(50);
   });
 
   it('captures and applies room presets with leader-first sync ordering and offline tracking', () => {

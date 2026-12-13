@@ -1,9 +1,10 @@
 import React, { useEffect, useRef } from 'react';
-import type { LampColor, PlaybackMode } from '../../lms/types';
+import type { LampColor, PlaybackMode, VuSensitivity } from '../../lms/types';
+import { usePlaybackClockGetter } from '../../state/PlaybackClockContext';
 
 export interface VuMeterBankProps {
   mode: PlaybackMode;
-  elapsedTime: number;
+  elapsedTime?: number;
   duration: number;
   volume: number;
   muted: boolean;
@@ -13,6 +14,10 @@ export interface VuMeterBankProps {
   codec?: string;
   lampColor: LampColor;
   motionEffects?: boolean;
+  sensitivity?: VuSensitivity;
+  onChangeSensitivity?: (next: VuSensitivity) => void;
+  /** Suspends rAF completely (e.g. while screensaver overlay is open so only 1 canvas animates). */
+  paused?: boolean;
   variant?: 'deck' | 'screensaver';
   className?: string;
 }
@@ -27,6 +32,7 @@ interface MeterPalette {
   redInk: string;
   needleShaft: string;
   needleTip: string;
+  peakGhost: string;
   needleShadow: string;
   pivotMetal: string;
   bezelInner: string;
@@ -43,6 +49,7 @@ const PALETTES: Record<LampColor, MeterPalette> = {
     redInk: '#FF5252',
     needleShaft: '#F3FAFF',
     needleTip: '#FF6B42',
+    peakGhost: 'rgba(255, 196, 120, 0.62)',
     needleShadow: 'rgba(2, 10, 20, 0.58)',
     pivotMetal: '#101B26',
     bezelInner: '#2B4B66',
@@ -57,13 +64,14 @@ const PALETTES: Record<LampColor, MeterPalette> = {
     redInk: '#FF4F45',
     needleShaft: '#1D130B',
     needleTip: '#FF5A2E',
+    peakGhost: 'rgba(255, 240, 200, 0.62)',
     needleShadow: 'rgba(22, 9, 2, 0.45)',
     pivotMetal: '#1B120A',
     bezelInner: '#6E461C',
   },
 };
 
-// Authentic non-linear VU scale tick positions (normalized 0..1 across the arc)
+// Authentic non-linear VU dB scale tick positions (normalized 0..1 across the arc)
 const VU_TICKS: ReadonlyArray<{ label: string; norm: number; major: boolean; red: boolean }> = [
   { label: '-20', norm: 0.0, major: true, red: false },
   { label: '', norm: 0.08, major: false, red: false },
@@ -79,6 +87,31 @@ const VU_TICKS: ReadonlyArray<{ label: string; norm: number; major: boolean; red
   { label: '+3', norm: 1.0, major: true, red: true },
 ];
 
+// Calibrated logarithmic Watts (8Ω) inner scale ticks (0.02W – 200W at ×1/AUTO; 0.002W – 20W at ×0.1)
+const WATT_TICKS_X1: ReadonlyArray<{ label: string; norm: number; red: boolean }> = [
+  { label: '.02', norm: 0.0, red: false },
+  { label: '.2', norm: 0.16, red: false },
+  { label: '2', norm: 0.34, red: false },
+  { label: '20', norm: 0.52, red: false },
+  { label: '100', norm: 0.71, red: true },
+  { label: '200W', norm: 1.0, red: true },
+];
+
+const WATT_TICKS_X01: ReadonlyArray<{ label: string; norm: number; red: boolean }> = [
+  { label: '.002', norm: 0.0, red: false },
+  { label: '.02', norm: 0.16, red: false },
+  { label: '.2', norm: 0.34, red: false },
+  { label: '2', norm: 0.52, red: false },
+  { label: '10', norm: 0.71, red: true },
+  { label: '20W', norm: 1.0, red: true },
+];
+
+const SENSITIVITY_OPTIONS: ReadonlyArray<{ id: VuSensitivity; label: string; title: string }> = [
+  { id: 'x01', label: '×0.1', title: 'High-sensitivity night listening range (+10dB, 0.002W–20W)' },
+  { id: 'x1', label: '×1', title: 'Calibrated full-scale power range (0.02W–200W)' },
+  { id: 'auto', label: 'AUTO', title: 'Auto-leveling musical meter sensitivity' },
+];
+
 function hashSeed(input: string): number {
   let h = 2166136261;
   for (let i = 0; i < input.length; i += 1) {
@@ -92,9 +125,23 @@ function clamp01(value: number): number {
   return value < 0 ? 0 : value > 1 ? 1 : value;
 }
 
+function computeGainDrive(volume: number, sensitivity: VuSensitivity): number {
+  const normVol = clamp01(volume / 100);
+  if (sensitivity === 'x01') {
+    // Expressive late-night boost so 12%–35% listening still sweeps smoothly across the dial
+    return clamp01(0.56 + 0.54 * Math.pow(normVol, 0.45));
+  }
+  if (sensitivity === 'x1') {
+    // Direct power-amplifier calibrated curve
+    return clamp01(0.1 + 0.9 * Math.pow(normVol, 1.12));
+  }
+  // 'auto': balanced lively response across normal listening levels
+  return 0.34 + 0.66 * Math.pow(normVol, 0.72);
+}
+
 /**
  * Generates deterministic, musically natural stereo L/R target VU levels (0..1)
- * seeded by track metadata, playback progress, and gain setting.
+ * seeded by track metadata, playback progress, gain setting, and meter sensitivity.
  */
 function computeStereoTargets(
   tSec: number,
@@ -103,13 +150,13 @@ function computeStereoTargets(
   muted: boolean,
   isPlaying: boolean,
   hiResBoost: number,
+  sensitivity: VuSensitivity,
 ): [number, number] {
   if (!isPlaying || muted || volume <= 0) {
     return [0, 0];
   }
 
-  // Keep meters lively even at moderate late-night volume while rewarding louder gain
-  const gainDrive = 0.34 + 0.66 * Math.pow(clamp01(volume / 100), 0.72);
+  const gainDrive = computeGainDrive(volume, sensitivity);
   const bpmHz = 1.45 + seed * 0.85; // ~87..138 BPM musical cadence
   const phrase = 0.5 + 0.5 * Math.sin(tSec * (0.28 + seed * 0.14) + seed * 6.28);
   const beatPhase = tSec * bpmHz * Math.PI * 2;
@@ -126,7 +173,6 @@ function computeStereoTargets(
     0.16 * Math.sin(tSec * (6.45 + seed * 2.1) + 2.95) +
     0.08 * Math.cos(tSec * 10.8 + 0.7);
 
-  // Subtle rhythmic peak swells without erratic jitter
   const transientL = kick * 0.24 + backbeat * 0.17 + phrase * 0.16;
   const transientR = kick * 0.22 + backbeat * 0.2 + phrase * 0.16;
 
@@ -158,22 +204,64 @@ function drawRoundedRectPath(
   ctx.closePath();
 }
 
-function drawSingleVuWindow(
-  ctx: CanvasRenderingContext2D,
+interface MeterGeometry {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  corner: number;
+  cx: number;
+  cy: number;
+  radius: number;
+  innerRadius: number;
+  startAngle: number;
+  endAngle: number;
+  fontSize: number;
+}
+
+function computeMeterGeometry(
   x: number,
   y: number,
   w: number,
   h: number,
+  isScreensaver: boolean,
+): MeterGeometry {
+  const corner = Math.max(4, Math.min(8, h * 0.05));
+  const fontSize = Math.max(8, Math.min(isScreensaver ? 14 : 11, w * 0.044, h * 0.095));
+  const cx = x + w * 0.5;
+  const halfSweepDeg = w < 210 ? 37 : 41;
+  const halfSweep = (halfSweepDeg * Math.PI) / 180;
+  const startAngle = ((-90 - halfSweepDeg) * Math.PI) / 180;
+  const endAngle = ((-90 + halfSweepDeg) * Math.PI) / 180;
+  const labelMarginX = Math.max(18, fontSize * 2.15);
+  const usableHalfW = Math.max(24, w * 0.5 - labelMarginX);
+  const maxRadiusByWidth = Math.max(32, (usableHalfW - fontSize * 0.95) / Math.sin(halfSweep));
+  const maxRadiusByHeight = h * 1.18;
+  const radius = Math.max(32, Math.min(maxRadiusByWidth, maxRadiusByHeight));
+  const cy = y + h * 0.28 + radius;
+  const innerRadius = radius * 0.855;
+
+  return { x, y, w, h, corner, cx, cy, radius, innerRadius, startAngle, endAngle, fontSize };
+}
+
+/**
+ * Renders the static faceplate (gradients, dB arc, calibrated Watts 8Ω inner scale,
+ * ticks, numeric legends, VU/channel stamps, and divider) into an offscreen cache canvas
+ * so per-frame rAF only paints needles & peak indicators.
+ */
+function renderStaticVuWindow(
+  ctx: CanvasRenderingContext2D,
+  geom: MeterGeometry,
   channelLabel: 'LEFT' | 'RIGHT',
-  levelNorm: number,
-  peakHold: number,
   palette: MeterPalette,
   isScreensaver: boolean,
+  sensitivity: VuSensitivity,
 ): void {
-  ctx.save();
+  const { x, y, w, h, corner, cx, cy, radius, innerRadius, startAngle, endAngle, fontSize } = geom;
+  const angleForNorm = (n: number): number => startAngle + clamp01(n) * (endAngle - startAngle);
+  const zeroAngle = angleForNorm(0.71);
 
-  // Clip to recessed meter glass pane
-  const corner = Math.max(4, Math.min(8, h * 0.05));
+  ctx.save();
   drawRoundedRectPath(ctx, x, y, w, h, corner);
   ctx.clip();
 
@@ -199,26 +287,7 @@ function drawSingleVuWindow(
   ctx.fillStyle = topGlow;
   ctx.fillRect(x, y, w, h * 0.35);
 
-  // Scale typography computed upfront so outer dB labels (-20 / +3) reserve exact horizontal inset
-  const fontSize = Math.max(8, Math.min(isScreensaver ? 14 : 11, w * 0.044, h * 0.095));
-
-  // Arc geometry: pivot sits cleanly below the bottom bezel edge; tighter sweep on narrow mobile panes
-  const cx = x + w * 0.5;
-  const halfSweepDeg = w < 210 ? 37 : 41;
-  const halfSweep = (halfSweepDeg * Math.PI) / 180;
-  const startAngle = ((-90 - halfSweepDeg) * Math.PI) / 180;
-  const endAngle = ((-90 + halfSweepDeg) * Math.PI) / 180;
-  const labelMarginX = Math.max(18, fontSize * 2.15);
-  const usableHalfW = Math.max(24, w * 0.5 - labelMarginX);
-  const maxRadiusByWidth = Math.max(32, (usableHalfW - fontSize * 0.95) / Math.sin(halfSweep));
-  const maxRadiusByHeight = h * 1.18;
-  const radius = Math.max(32, Math.min(maxRadiusByWidth, maxRadiusByHeight));
-  const cy = y + h * 0.28 + radius;
-
-  const angleForNorm = (n: number): number => startAngle + clamp01(n) * (endAngle - startAngle);
-  const zeroAngle = angleForNorm(0.71);
-
-  // Main scale arc (-20 dB to 0 dB)
+  // Outer primary dB scale arc (-20 dB to 0 dB)
   ctx.lineCap = 'butt';
   ctx.beginPath();
   ctx.arc(cx, cy, radius, startAngle, zeroAngle);
@@ -226,24 +295,30 @@ function drawSingleVuWindow(
   ctx.lineWidth = Math.max(1.2, h * 0.011);
   ctx.stroke();
 
-  // Overload red scale arc (0 dB to +3 dB)
+  // Overload red dB scale arc (0 dB to +3 dB)
   ctx.beginPath();
   ctx.arc(cx, cy, radius, zeroAngle, endAngle);
   ctx.strokeStyle = palette.redInk;
   ctx.lineWidth = Math.max(2.4, h * 0.024);
   ctx.stroke();
 
-  // Secondary lower output-percentage arc
-  const innerRadius = radius * 0.855;
+  // Inner calibrated Watts (8Ω) logarithmic arc
   ctx.beginPath();
-  ctx.arc(cx, cy, innerRadius, startAngle, endAngle);
+  ctx.arc(cx, cy, innerRadius, startAngle, zeroAngle);
   ctx.strokeStyle = palette.subInk;
-  ctx.globalAlpha = 0.48;
-  ctx.lineWidth = Math.max(0.8, h * 0.006);
+  ctx.globalAlpha = 0.62;
+  ctx.lineWidth = Math.max(0.9, h * 0.007);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(cx, cy, innerRadius, zeroAngle, endAngle);
+  ctx.strokeStyle = palette.redInk;
+  ctx.globalAlpha = 0.72;
+  ctx.lineWidth = Math.max(1.1, h * 0.009);
   ctx.stroke();
   ctx.globalAlpha = 1;
 
-  // Tick marks & numeric dB legends
+  // Outer dB tick marks & numeric legends
   ctx.font = `600 ${fontSize}px "IBM Plex Mono", ui-monospace, monospace`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -262,7 +337,6 @@ function drawSingleVuWindow(
     ctx.stroke();
 
     if (tick.label) {
-      // Skip tight intermediate ticks on compact narrow widths so remaining legends stay crisp
       if (w < 195 && (tick.label === '-7' || tick.label === '-1' || tick.label === '+2')) {
         continue;
       }
@@ -272,29 +346,84 @@ function drawSingleVuWindow(
     }
   }
 
-  // Channel & VU emblem stamps inside the dial face
-  const vuSize = Math.max(11, Math.min(isScreensaver ? 24 : 17, h * 0.145));
+  // Inner Watts (8Ω) ticks & logarithmic legends (0.02W–200W or ×0.1 0.002W–20W)
+  const wattTicks = sensitivity === 'x01' ? WATT_TICKS_X01 : WATT_TICKS_X1;
+  const wattFontSize = Math.max(6.5, Math.min(isScreensaver ? 10.5 : 8.5, fontSize * 0.78));
+  ctx.font = `500 ${wattFontSize}px "IBM Plex Mono", ui-monospace, monospace`;
+
+  for (const wt of wattTicks) {
+    const a = angleForNorm(wt.norm);
+    const cos = Math.cos(a);
+    const sin = Math.sin(a);
+    const inTick = Math.max(3, radius * 0.045);
+
+    ctx.beginPath();
+    ctx.moveTo(cx + cos * innerRadius, cy + sin * innerRadius);
+    ctx.lineTo(cx + cos * (innerRadius - inTick), cy + sin * (innerRadius - inTick));
+    ctx.strokeStyle = wt.red ? palette.redInk : palette.subInk;
+    ctx.globalAlpha = 0.8;
+    ctx.lineWidth = Math.max(0.9, h * 0.007);
+    ctx.stroke();
+
+    if (w >= 175 || wt.norm === 0 || wt.norm === 0.52 || wt.norm === 1.0) {
+      const wLabelR = innerRadius - inTick - wattFontSize * 0.72;
+      ctx.fillStyle = wt.red ? palette.redInk : palette.subInk;
+      ctx.globalAlpha = 0.85;
+      ctx.fillText(wt.label, cx + cos * wLabelR, cy + sin * wLabelR);
+    }
+  }
+  ctx.globalAlpha = 1;
+
+  // Channel, VU, and Watts 8Ω emblem stamps inside the dial face
+  const vuSize = Math.max(11, Math.min(isScreensaver ? 22 : 16, h * 0.135));
   ctx.font = `700 ${vuSize}px "Barlow Condensed", ui-sans-serif, sans-serif`;
   ctx.fillStyle = palette.scaleInk;
   ctx.globalAlpha = 0.92;
-  ctx.fillText('VU', cx, y + h * 0.62);
+  ctx.fillText('VU', cx, y + h * 0.65);
 
-  const chSize = Math.max(8, Math.min(isScreensaver ? 12 : 10, h * 0.08));
+  const chSize = Math.max(7.5, Math.min(isScreensaver ? 11.5 : 9.5, h * 0.075));
   ctx.font = `600 ${chSize}px "Barlow Condensed", ui-sans-serif, sans-serif`;
   ctx.fillStyle = palette.subInk;
   ctx.globalAlpha = 0.88;
-  ctx.fillText(`${channelLabel} CH`, cx, y + h * 0.76);
+  const subStamp =
+    sensitivity === 'x01'
+      ? `${channelLabel} CH · W/8Ω (×0.1)`
+      : `${channelLabel} CH · W/8Ω`;
+  ctx.fillText(subStamp, cx, y + h * 0.78);
   ctx.globalAlpha = 1;
+
+  ctx.restore();
+}
+
+/**
+ * Draws only the dynamic per-frame elements (PEAK LED, decaying analog peak-hold ghost needle,
+ * primary tapered needle + shadow, pivot shroud cap, and subtle curved glass reflection).
+ */
+function drawDynamicVuOverlay(
+  ctx: CanvasRenderingContext2D,
+  geom: MeterGeometry,
+  levelNorm: number,
+  peakHoldLed: number,
+  peakNeedleNorm: number,
+  palette: MeterPalette,
+  isScreensaver: boolean,
+): void {
+  const { x, y, w, h, corner, cx, cy, radius, startAngle, endAngle } = geom;
+  const angleForNorm = (n: number): number => startAngle + clamp01(n) * (endAngle - startAngle);
+
+  ctx.save();
+  drawRoundedRectPath(ctx, x, y, w, h, corner);
+  ctx.clip();
 
   // PEAK overload LED jewel (top-right inside each meter bay)
   const peakRadius = Math.max(3, Math.min(isScreensaver ? 5.5 : 4.2, h * 0.032));
   const peakX = x + w - peakRadius * 3.1;
   const peakY = y + peakRadius * 3.1;
-  const peakLit = peakHold > 0.06;
+  const peakLit = peakHoldLed > 0.06;
 
   if (peakLit) {
     const glow = ctx.createRadialGradient(peakX, peakY, 0, peakX, peakY, peakRadius * 3.4);
-    glow.addColorStop(0, `rgba(255, 74, 74, ${0.82 * clamp01(peakHold)})`);
+    glow.addColorStop(0, `rgba(255, 74, 74, ${0.82 * clamp01(peakHoldLed)})`);
     glow.addColorStop(1, 'rgba(255, 74, 74, 0)');
     ctx.fillStyle = glow;
     ctx.beginPath();
@@ -314,6 +443,7 @@ function drawSingleVuWindow(
     const pkFont = Math.max(7.5, Math.min(10, h * 0.068));
     ctx.font = `600 ${pkFont}px "Barlow Condensed", ui-sans-serif, sans-serif`;
     ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
     ctx.fillStyle = peakLit ? '#FFD2D2' : palette.subInk;
     ctx.globalAlpha = peakLit ? 0.98 : 0.62;
     ctx.fillText('PEAK', peakX - peakRadius * 1.75, peakY + 0.5);
@@ -321,9 +451,24 @@ function drawSingleVuWindow(
     ctx.textAlign = 'center';
   }
 
-  // Tapered analog needle + subtle cast shadow
-  const needleAngle = angleForNorm(levelNorm);
+  // Analog Peak-Hold Ghost Needle (decays smoothly behind primary needle)
   const needleLen = radius + Math.max(4, radius * 0.055);
+  if (peakNeedleNorm > levelNorm + 0.015 && peakNeedleNorm > 0.03) {
+    const ghostAngle = angleForNorm(peakNeedleNorm);
+    const ghostStart = radius * 0.32;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(ghostAngle) * ghostStart, cy + Math.sin(ghostAngle) * ghostStart);
+    ctx.lineTo(cx + Math.cos(ghostAngle) * needleLen, cy + Math.sin(ghostAngle) * needleLen);
+    ctx.strokeStyle = peakNeedleNorm > 0.71 ? 'rgba(255, 92, 92, 0.68)' : palette.peakGhost;
+    ctx.lineWidth = Math.max(1.1, h * 0.0085);
+    ctx.setLineDash([4, 3]);
+    ctx.lineCap = 'round';
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // Primary Tapered Analog Needle + Cast Shadow
+  const needleAngle = angleForNorm(levelNorm);
   const tipX = cx + Math.cos(needleAngle) * needleLen;
   const tipY = cy + Math.sin(needleAngle) * needleLen;
   const perpX = -Math.sin(needleAngle);
@@ -331,7 +476,7 @@ function drawSingleVuWindow(
   const baseHalfW = Math.max(1.5, h * 0.014);
   const tipHalfW = 0.55;
 
-  // Cast needle shadow
+  // Cast shadow
   ctx.save();
   ctx.translate(2.2, 2.8);
   ctx.beginPath();
@@ -344,7 +489,7 @@ function drawSingleVuWindow(
   ctx.fill();
   ctx.restore();
 
-  // Main tapered needle shaft
+  // Main needle shaft
   ctx.beginPath();
   ctx.moveTo(cx + perpX * baseHalfW, cy + perpY * baseHalfW);
   ctx.lineTo(tipX + perpX * tipHalfW, tipY + perpY * tipHalfW);
@@ -354,7 +499,7 @@ function drawSingleVuWindow(
   ctx.fillStyle = palette.needleShaft;
   ctx.fill();
 
-  // Glowing incandescent orange-red needle tip accent
+  // Glowing incandescent orange-red needle tip
   const accentStart = radius * 0.72;
   ctx.beginPath();
   ctx.moveTo(
@@ -367,7 +512,7 @@ function drawSingleVuWindow(
   ctx.lineCap = 'round';
   ctx.stroke();
 
-  // Lower dark anodized pivot shroud cap (hides pivot origin cleanly)
+  // Lower dark anodized pivot shroud cap
   const capRadius = Math.max(16, Math.min(w * 0.16, h * 0.19));
   ctx.beginPath();
   ctx.arc(cx, y + h + capRadius * 0.28, capRadius, Math.PI, 0);
@@ -377,10 +522,10 @@ function drawSingleVuWindow(
   ctx.lineWidth = 1;
   ctx.stroke();
 
-  // Curved glass specular reflection sweep across top-left
+  // Curved glass specular reflection sweep
   const glassSheen = ctx.createLinearGradient(x, y, x + w * 0.35, y + h * 0.6);
-  glassSheen.addColorStop(0, 'rgba(255, 255, 255, 0.17)');
-  glassSheen.addColorStop(0.32, 'rgba(255, 255, 255, 0.04)');
+  glassSheen.addColorStop(0, 'rgba(255, 255, 255, 0.16)');
+  glassSheen.addColorStop(0.32, 'rgba(255, 255, 255, 0.035)');
   glassSheen.addColorStop(0.55, 'rgba(255, 255, 255, 0)');
   ctx.fillStyle = glassSheen;
   ctx.fillRect(x, y, w, h);
@@ -415,12 +560,37 @@ export const VuMeterBank: React.FC<VuMeterBankProps> = ({
   codec,
   lampColor,
   motionEffects = true,
+  sensitivity = 'auto',
+  onChangeSensitivity,
+  paused = false,
   variant = 'deck',
   className = '',
 }) => {
+  const getElapsedTime = usePlaybackClockGetter();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const wakeRef = useRef<(() => void) | null>(null);
+  const offscreenCacheRef = useRef<{
+    canvas: HTMLCanvasElement | null;
+    key: string;
+    leftGeom: MeterGeometry | null;
+    rightGeom: MeterGeometry | null;
+  }>({
+    canvas: null,
+    key: '',
+    leftGeom: null,
+    rightGeom: null,
+  });
+
+  // Memoize hashSeed so it is NEVER recomputed 60x/sec
+  const seedKey = `${trackId ?? 'standby'}|${codec ?? ''}|${bitrate ?? ''}`;
+  const seedCacheRef = useRef<{ key: string; value: number }>({
+    key: seedKey,
+    value: hashSeed(seedKey),
+  });
+  if (seedCacheRef.current.key !== seedKey) {
+    seedCacheRef.current = { key: seedKey, value: hashSeed(seedKey) };
+  }
 
   // Mutable live telemetry refs so ResizeObserver / rAF never thrash React renders
   const propsRef = useRef({
@@ -429,13 +599,13 @@ export const VuMeterBank: React.FC<VuMeterBankProps> = ({
     duration,
     volume,
     muted,
-    trackId,
     sampleRate,
-    bitrate,
-    codec,
     lampColor,
     motionEffects,
+    sensitivity,
+    paused,
     variant,
+    getElapsedTime,
   });
   propsRef.current = {
     mode,
@@ -443,25 +613,30 @@ export const VuMeterBank: React.FC<VuMeterBankProps> = ({
     duration,
     volume,
     muted,
-    trackId,
     sampleRate,
-    bitrate,
-    codec,
     lampColor,
     motionEffects,
+    sensitivity,
+    paused,
     variant,
+    getElapsedTime,
   };
 
-  // Spring-damped needle ballistics & peak-LED state
+  // Spring-damped needle ballistics, peak LED & analog peak-hold ghost needle state
   const stateRef = useRef({
     left: 0,
     right: 0,
     peakL: 0,
     peakR: 0,
+    peakNeedleL: 0,
+    peakNeedleR: 0,
+    peakHoldUntilL: 0,
+    peakHoldUntilR: 0,
     lastFrameMs: 0,
     cssWidth: 0,
     cssHeight: 0,
     dpr: 1,
+    isVisible: true,
   });
 
   useEffect(() => {
@@ -481,10 +656,91 @@ export const VuMeterBank: React.FC<VuMeterBankProps> = ({
         : null;
 
     const shouldAnimate = (): boolean => {
+      if (propsRef.current.paused) return false;
+      if (!stateRef.current.isVisible) return false;
       if (typeof document !== 'undefined' && document.hidden) return false;
       if (reducedMotionQuery?.matches) return false;
       if (!propsRef.current.motionEffects) return false;
       return true;
+    };
+
+    const ensureFaceplateCache = (
+      w: number,
+      h: number,
+      dpr: number,
+      palette: MeterPalette,
+      isScreensaver: boolean,
+      sens: VuSensitivity,
+      lamp: LampColor,
+    ): {
+      canvas: HTMLCanvasElement;
+      leftGeom: MeterGeometry;
+      rightGeom: MeterGeometry;
+    } | null => {
+      const pixelW = Math.max(1, Math.round(w * dpr));
+      const pixelH = Math.max(1, Math.round(h * dpr));
+      const cacheKey = `${pixelW}x${pixelH}@${dpr}|${lamp}|${isScreensaver ? 'ss' : 'dk'}|${sens}`;
+      const cache = offscreenCacheRef.current;
+
+      if (cache.canvas && cache.key === cacheKey && cache.leftGeom && cache.rightGeom) {
+        return {
+          canvas: cache.canvas,
+          leftGeom: cache.leftGeom,
+          rightGeom: cache.rightGeom,
+        };
+      }
+
+      if (typeof document === 'undefined') return null;
+      const offscreen = cache.canvas ?? document.createElement('canvas');
+      if (offscreen.width !== pixelW || offscreen.height !== pixelH) {
+        offscreen.width = pixelW;
+        offscreen.height = pixelH;
+      }
+      const octx = offscreen.getContext('2d');
+      if (!octx) return null;
+
+      octx.save();
+      octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      octx.clearRect(0, 0, w, h);
+
+      // Deep dark backing plate behind the twin glass meters
+      octx.fillStyle = '#060B11';
+      octx.fillRect(0, 0, w, h);
+
+      const pad = w < 380 ? 6 : isScreensaver ? 14 : 10;
+      const gap = w < 380 ? 6 : isScreensaver ? 14 : 10;
+      const meterW = Math.max(20, (w - pad * 2 - gap) / 2);
+      const meterH = Math.max(20, h - pad * 2);
+
+      const leftGeom = computeMeterGeometry(pad, pad, meterW, meterH, isScreensaver);
+      const rightGeom = computeMeterGeometry(
+        pad + meterW + gap,
+        pad,
+        meterW,
+        meterH,
+        isScreensaver,
+      );
+
+      renderStaticVuWindow(octx, leftGeom, 'LEFT', palette, isScreensaver, sens);
+      renderStaticVuWindow(octx, rightGeom, 'RIGHT', palette, isScreensaver, sens);
+
+      // Center machined divider glint
+      const divX = pad + meterW + gap / 2;
+      octx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+      octx.lineWidth = 1;
+      octx.beginPath();
+      octx.moveTo(divX, pad + 6);
+      octx.lineTo(divX, pad + meterH - 6);
+      octx.stroke();
+
+      octx.restore();
+
+      cache.canvas = offscreen;
+      cache.key = cacheKey;
+      cache.leftGeom = leftGeom;
+      cache.rightGeom = rightGeom;
+
+      return { canvas: offscreen, leftGeom, rightGeom };
     };
 
     const drawCanvas = (nowMs: number, stepBallistics: boolean): boolean => {
@@ -493,8 +749,9 @@ export const VuMeterBank: React.FC<VuMeterBankProps> = ({
 
       const p = propsRef.current;
       const isPlaying = p.mode === 'play';
-      const seed = hashSeed(`${p.trackId ?? 'standby'}|${p.codec ?? ''}|${p.bitrate ?? ''}`);
+      const seed = seedCacheRef.current.value;
       const hiResBoost = p.sampleRate && p.sampleRate > 48000 ? 1 : 0;
+      const liveElapsed = p.elapsedTime !== undefined ? p.elapsedTime : p.getElapsedTime();
 
       if (stepBallistics) {
         const dtMs = st.lastFrameMs > 0 ? Math.min(64, Math.max(4, nowMs - st.lastFrameMs)) : 16;
@@ -502,12 +759,13 @@ export const VuMeterBank: React.FC<VuMeterBankProps> = ({
         const dtSec = dtMs / 1000;
 
         const [targetL, targetR] = computeStereoTargets(
-          nowMs / 1000 + p.elapsedTime * 0.05,
+          nowMs / 1000 + liveElapsed * 0.05,
           seed,
           p.volume,
           p.muted,
           isPlaying,
           hiResBoost,
+          p.sensitivity,
         );
 
         const alphaL = 1 - Math.exp(-dtSec / (targetL > st.left ? 0.062 : 0.175));
@@ -518,6 +776,24 @@ export const VuMeterBank: React.FC<VuMeterBankProps> = ({
 
         if (st.left < 0.002 && targetL === 0) st.left = 0;
         if (st.right < 0.002 && targetR === 0) st.right = 0;
+
+        // Analog peak-hold ghost needle with 850ms hold & graceful gravity decay
+        if (st.left >= st.peakNeedleL) {
+          st.peakNeedleL = st.left;
+          st.peakHoldUntilL = nowMs + 850;
+        } else if (nowMs > st.peakHoldUntilL) {
+          st.peakNeedleL = Math.max(st.left, st.peakNeedleL - dtSec * 0.28);
+        }
+
+        if (st.right >= st.peakNeedleR) {
+          st.peakNeedleR = st.right;
+          st.peakHoldUntilR = nowMs + 850;
+        } else if (nowMs > st.peakHoldUntilR) {
+          st.peakNeedleR = Math.max(st.right, st.peakNeedleR - dtSec * 0.28);
+        }
+
+        if (st.peakNeedleL < 0.002 && targetL === 0) st.peakNeedleL = 0;
+        if (st.peakNeedleR < 0.002 && targetR === 0) st.peakNeedleR = 0;
 
         // Smooth peak LED hold with gentle decay (zero strobing)
         if (st.left > 0.72) {
@@ -532,17 +808,20 @@ export const VuMeterBank: React.FC<VuMeterBankProps> = ({
           st.peakR = Math.max(0, st.peakR - dtSec * 3.8);
         }
       } else {
-        // Static calibrated posture when motion is disabled or reduced-motion is active
         st.lastFrameMs = nowMs;
         if (isPlaying && !p.muted && p.volume > 0) {
-          const staticDrive = clamp01(0.28 + (p.volume / 100) * 0.36);
+          const staticDrive = clamp01(0.28 + computeGainDrive(p.volume, p.sensitivity) * 0.4);
           st.left = staticDrive;
           st.right = clamp01(staticDrive * 0.94);
+          st.peakNeedleL = clamp01(staticDrive + 0.06);
+          st.peakNeedleR = clamp01(staticDrive * 0.94 + 0.06);
           st.peakL = 0;
           st.peakR = 0;
         } else {
           st.left = 0;
           st.right = 0;
+          st.peakNeedleL = 0;
+          st.peakNeedleR = 0;
           st.peakL = 0;
           st.peakR = 0;
         }
@@ -551,59 +830,52 @@ export const VuMeterBank: React.FC<VuMeterBankProps> = ({
       const w = st.cssWidth;
       const h = st.cssHeight;
       const dpr = st.dpr;
-
-      ctx.save();
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, w, h);
-
-      // Deep dark backing plate behind the twin glass meters
-      ctx.fillStyle = '#060B11';
-      ctx.fillRect(0, 0, w, h);
-
-      const pad = w < 380 ? 6 : p.variant === 'screensaver' ? 14 : 10;
-      const gap = w < 380 ? 6 : p.variant === 'screensaver' ? 14 : 10;
-      const meterW = Math.max(20, (w - pad * 2 - gap) / 2);
-      const meterH = Math.max(20, h - pad * 2);
       const palette = PALETTES[p.lampColor];
       const isScreensaver = p.variant === 'screensaver';
 
-      drawSingleVuWindow(
+      const cached = ensureFaceplateCache(
+        w,
+        h,
+        dpr,
+        palette,
+        isScreensaver,
+        p.sensitivity,
+        p.lampColor,
+      );
+      if (!cached) return false;
+
+      ctx.save();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.drawImage(cached.canvas, 0, 0, w, h);
+
+      drawDynamicVuOverlay(
         ctx,
-        pad,
-        pad,
-        meterW,
-        meterH,
-        'LEFT',
+        cached.leftGeom,
         st.left,
         st.peakL,
+        st.peakNeedleL,
         palette,
         isScreensaver,
       );
-      drawSingleVuWindow(
+      drawDynamicVuOverlay(
         ctx,
-        pad + meterW + gap,
-        pad,
-        meterW,
-        meterH,
-        'RIGHT',
+        cached.rightGeom,
         st.right,
         st.peakR,
+        st.peakNeedleR,
         palette,
         isScreensaver,
       );
-
-      // Center machined divider glint
-      const divX = pad + meterW + gap / 2;
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(divX, pad + 6);
-      ctx.lineTo(divX, pad + meterH - 6);
-      ctx.stroke();
 
       ctx.restore();
 
-      const stillSettling = st.left > 0.002 || st.right > 0.002 || st.peakL > 0 || st.peakR > 0;
+      const stillSettling =
+        st.left > 0.002 ||
+        st.right > 0.002 ||
+        st.peakNeedleL > 0.002 ||
+        st.peakNeedleR > 0.002 ||
+        st.peakL > 0 ||
+        st.peakR > 0;
       return (isPlaying && !p.muted && p.volume > 0) || stillSettling;
     };
 
@@ -619,7 +891,9 @@ export const VuMeterBank: React.FC<VuMeterBankProps> = ({
       if (disposed) return;
 
       if (!shouldAnimate()) {
-        drawCanvas(nowMs, false);
+        if (!propsRef.current.paused) {
+          drawCanvas(nowMs, false);
+        }
         return;
       }
 
@@ -633,7 +907,9 @@ export const VuMeterBank: React.FC<VuMeterBankProps> = ({
       if (disposed) return;
       if (!shouldAnimate()) {
         stopLoop();
-        drawCanvas(performance.now(), false);
+        if (!propsRef.current.paused && stateRef.current.isVisible) {
+          drawCanvas(performance.now(), false);
+        }
         return;
       }
       if (rafId === null) {
@@ -644,9 +920,15 @@ export const VuMeterBank: React.FC<VuMeterBankProps> = ({
 
     wakeRef.current = () => {
       if (disposed) return;
+      if (propsRef.current.paused) {
+        stopLoop();
+        return;
+      }
       if (!shouldAnimate()) {
         stopLoop();
-        drawCanvas(performance.now(), false);
+        if (stateRef.current.isVisible) {
+          drawCanvas(performance.now(), false);
+        }
       } else {
         drawCanvas(performance.now(), true);
         scheduleTick();
@@ -662,7 +944,6 @@ export const VuMeterBank: React.FC<VuMeterBankProps> = ({
       const pixelW = Math.max(1, Math.round(cssW * dpr));
       const pixelH = Math.max(1, Math.round(cssH * dpr));
 
-      // CRITICAL: Only mutate canvas pixel dimensions when they actually change
       if (canvas.width !== pixelW || canvas.height !== pixelH) {
         canvas.width = pixelW;
         canvas.height = pixelH;
@@ -672,20 +953,39 @@ export const VuMeterBank: React.FC<VuMeterBankProps> = ({
       stateRef.current.cssHeight = cssH;
       stateRef.current.dpr = dpr;
 
-      // Paint immediately after mount/resize so meters are never blank
-      drawCanvas(performance.now(), false);
-      scheduleTick();
+      if (!propsRef.current.paused) {
+        drawCanvas(performance.now(), false);
+        scheduleTick();
+      }
     };
 
     syncCanvasSize();
 
-    const observer =
+    const resizeObserver =
       typeof ResizeObserver !== 'undefined'
         ? new ResizeObserver(() => {
             syncCanvasSize();
           })
         : null;
-    observer?.observe(container);
+    resizeObserver?.observe(container);
+
+    // Pause canvas rAF when scrolled off-screen to save battery/CPU
+    const intersectionObserver =
+      typeof IntersectionObserver !== 'undefined'
+        ? new IntersectionObserver(
+            (entries) => {
+              const visible = entries.some((entry) => entry.isIntersecting);
+              stateRef.current.isVisible = visible;
+              if (!visible) {
+                stopLoop();
+              } else {
+                scheduleTick();
+              }
+            },
+            { rootMargin: '120px' },
+          )
+        : null;
+    intersectionObserver?.observe(container);
 
     const onVisibility = () => {
       if (document.hidden) {
@@ -708,7 +1008,8 @@ export const VuMeterBank: React.FC<VuMeterBankProps> = ({
       disposed = true;
       wakeRef.current = null;
       stopLoop();
-      observer?.disconnect();
+      resizeObserver?.disconnect();
+      intersectionObserver?.disconnect();
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', onVisibility);
       }
@@ -716,10 +1017,23 @@ export const VuMeterBank: React.FC<VuMeterBankProps> = ({
     };
   }, []);
 
-  // Trigger immediate repaint & wake rAF when playback state, lamp color, or motion settings change
+  // Wake rAF or stop loop cleanly whenever playback, lamp, sensitivity, or paused state changes
   useEffect(() => {
     wakeRef.current?.();
-  }, [mode, volume, muted, lampColor, motionEffects, trackId, sampleRate, bitrate, codec, variant]);
+  }, [
+    mode,
+    volume,
+    muted,
+    lampColor,
+    motionEffects,
+    sensitivity,
+    paused,
+    trackId,
+    sampleRate,
+    bitrate,
+    codec,
+    variant,
+  ]);
 
   const heightClasses =
     variant === 'screensaver'
@@ -748,11 +1062,11 @@ export const VuMeterBank: React.FC<VuMeterBankProps> = ({
   return (
     <div
       className={`hifi-glass-bay overflow-hidden ${className}`}
-      role="img"
+      role="region"
       aria-label={`Twin analog VU meters, ${mode === 'play' ? (muted ? 'muted' : `playing at volume ${Math.round(volume)} percent`) : mode}`}
     >
-      {/* Top Instrument Bezel Legend Strip */}
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--hifi-glass-border)]/80 bg-[#05090E]/90 px-3 py-1.5">
+      {/* Top Instrument Bezel Legend Strip + Sensitivity Selector */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--hifi-glass-border)]/80 bg-[#05090E]/90 px-3 py-1.5">
         <div className="flex min-w-0 items-center gap-2">
           <span
             className="hifi-jewel"
@@ -760,11 +1074,43 @@ export const VuMeterBank: React.FC<VuMeterBankProps> = ({
             data-lit={mode === 'play' && !muted ? 'true' : mode === 'pause' ? 'true' : 'false'}
           />
           <span className="hifi-engraved truncate text-[11px] tracking-[0.14em] text-[var(--hifi-glass-text)]">
-            TWIN POWER METER BANK // WATTS (8Ω)
+            TWIN POWER METER BANK // dB &amp; WATTS (8Ω)
           </span>
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          {onChangeSensitivity && (
+            <div
+              className="flex items-center gap-0.5 rounded border border-[#24364A] bg-[#08101A] p-0.5"
+              role="group"
+              aria-label="VU meter sensitivity range"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {SENSITIVITY_OPTIONS.map((opt) => {
+                const active = sensitivity === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={active}
+                    title={opt.title}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onChangeSensitivity(opt.id);
+                    }}
+                    className={`hifi-mono rounded-[2px] px-1.5 py-0.5 text-[10px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 ${
+                      active
+                        ? 'bg-[var(--hifi-lamp)] text-[#04101A]'
+                        : 'text-[#9DB4CA] hover:bg-white/10 hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           {specSummary && (
             <span className="hifi-mono hidden text-[10px] tracking-wider text-[var(--hifi-lamp-text-dark)] sm:inline">
               {specSummary}

@@ -9,7 +9,8 @@ import {
   type DeckTabId,
 } from '@/components/deck';
 import { HiFiChassisShell, HiFiScreensaver, WarmupOverlay } from '@/components/hifi';
-import { LmsProvider, useLms } from '@/state';
+import { playLatchDetentClick } from '@/lms/hifiAudio';
+import { LmsProvider, useLms, usePlaybackClockGetter } from '@/state';
 import {
   CrateVaultView,
   CueSheetView,
@@ -74,13 +75,16 @@ const ReceiverShell: React.FC = () => {
   const {
     connectionStatus,
     status,
-    elapsedTime,
     activePlayer,
+    activeGroup,
     preferences,
     updatePreferences,
     playbackControl,
     seek,
     setMute,
+    setGroupMute,
+    warmupActive,
+    setWarmupActive,
     screensaverActive,
     engageScreensaver,
     dismissScreensaver,
@@ -88,9 +92,11 @@ const ReceiverShell: React.FC = () => {
     dismissToast,
   } = useLms();
 
+  // Stable ref-backed elapsed getter — ZERO 4 Hz re-renders or keydown rebinds in App!
+  const getElapsedTime = usePlaybackClockGetter();
+
   const [activeTab, setActiveTab] = useState<DeckTabId>('deck');
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
-  const [warmupActive, setWarmupActive] = useState<boolean>(() => preferences.warmupSequence);
   const [scrubPreview, setScrubPreview] = useState<{ active: boolean; seconds: number }>({
     active: false,
     seconds: 0,
@@ -100,7 +106,22 @@ const ReceiverShell: React.FC = () => {
     setScrubPreview({ active: isScrubbing, seconds: previewSeconds });
   }, []);
 
-  // Guarded global keyboard shortcuts
+  // Opt-in synchronous metallic detent clicks on `.hifi-btn-latch` pushes (iOS Safari gesture safe)
+  useEffect(() => {
+    if (!preferences.relayAcoustics || typeof document === 'undefined') return;
+    const onLatchClick = (event: MouseEvent) => {
+      const target = event.target;
+      if (!(target instanceof HTMLElement)) return;
+      const latchBtn = target.closest('.hifi-btn-latch');
+      if (latchBtn && !(latchBtn as HTMLButtonElement).disabled) {
+        playLatchDetentClick();
+      }
+    };
+    document.addEventListener('click', onLatchClick, { capture: true });
+    return () => document.removeEventListener('click', onLatchClick, { capture: true });
+  }, [preferences.relayAcoustics]);
+
+  // Guarded global keyboard shortcuts (never rebinds at 4 Hz!)
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
@@ -112,47 +133,57 @@ const ReceiverShell: React.FC = () => {
       if (isEditableElement(event.target)) return;
 
       const key = event.key;
+      const targetEl = event.target instanceof HTMLElement ? event.target : null;
 
       if (key === ' ' || event.code === 'Space') {
-        // Do not hijack Space when focused on a button, link, or summary
-        if (
-          event.target instanceof HTMLElement &&
-          (event.target.tagName === 'BUTTON' ||
-            event.target.tagName === 'A' ||
-            event.target.tagName === 'SUMMARY')
-        ) {
+        if (event.repeat) return;
+        // Do not hijack Space when focused inside any interactive control or tab
+        if (targetEl?.closest('button, a, summary, [role="button"], [role="tab"]')) {
           return;
         }
+        if (!activePlayer) return;
         event.preventDefault();
         void playbackControl('toggle');
         return;
       }
 
       if (key === 'ArrowLeft') {
+        if (targetEl?.closest('[role="tab"]')) return;
         const dur = status?.duration ?? 0;
-        if (status && dur > 0) {
+        if (activePlayer && status && dur > 0) {
           event.preventDefault();
-          void seek(Math.max(0, elapsedTime - 10));
+          void seek(Math.max(0, getElapsedTime() - 10));
         }
         return;
       }
 
       if (key === 'ArrowRight') {
+        if (targetEl?.closest('[role="tab"]')) return;
         const dur = status?.duration ?? 0;
-        if (status && dur > 0) {
+        if (activePlayer && status && dur > 0) {
           event.preventDefault();
-          void seek(Math.min(dur, elapsedTime + 10));
+          void seek(Math.min(dur, getElapsedTime() + 10));
         }
         return;
       }
 
       if (key === 'm' || key === 'M') {
+        if (event.repeat || !activePlayer) return;
         event.preventDefault();
-        void setMute('toggle');
+        // Group-aware Mute shortcut!
+        if (activeGroup?.isGroup) {
+          void setGroupMute(
+            activeGroup.members.map((m) => m.id),
+            !activeGroup.allMuted,
+          );
+        } else {
+          void setMute('toggle');
+        }
         return;
       }
 
       if (key === 's' || key === 'S') {
+        if (event.repeat) return;
         event.preventDefault();
         engageScreensaver();
         return;
@@ -168,11 +199,14 @@ const ReceiverShell: React.FC = () => {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
-    elapsedTime,
+    activeGroup,
+    activePlayer,
     engageScreensaver,
+    getElapsedTime,
     playbackControl,
     screensaverActive,
     seek,
+    setGroupMute,
     setMute,
     settingsOpen,
     status,
@@ -180,7 +214,9 @@ const ReceiverShell: React.FC = () => {
   ]);
 
   const statusLedState: 'normal' | 'amber' | 'red' =
-    connectionStatus === 'error' || connectionStatus === 'disconnected'
+    connectionStatus === 'error' ||
+    connectionStatus === 'auth_error' ||
+    connectionStatus === 'disconnected'
       ? 'red'
       : connectionStatus === 'connecting' || (status && !status.power)
         ? 'amber'
@@ -266,6 +302,7 @@ const ReceiverShell: React.FC = () => {
         active={warmupActive}
         finish={preferences.finish}
         lampColor={preferences.lampColor}
+        relayAcoustics={preferences.relayAcoustics}
         onComplete={() => setWarmupActive(false)}
         onDisableFuture={() => {
           updatePreferences({ warmupSequence: false });

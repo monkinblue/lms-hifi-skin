@@ -112,10 +112,15 @@ export function buildSyncGroups(
     const followers = ranked.slice(1).sort((a, b) => a.name.localeCompare(b.name));
     const members = [leader, ...followers];
 
-    const avgVol = Math.round(
-      members.reduce((sum, m) => sum + (m.muted ? 0 : m.volume), 0) / members.length,
-    );
-    const allMuted = members.every((m) => m.muted || m.volume === 0);
+    const unmutedMembers = members.filter((m) => !m.muted);
+    const avgVol =
+      unmutedMembers.length > 0
+        ? Math.round(
+            unmutedMembers.reduce((sum, m) => sum + m.volume, 0) / unmutedMembers.length,
+          )
+        : 0;
+    const allMuted =
+      unmutedMembers.length === 0 || unmutedMembers.every((m) => m.volume === 0);
     const isPlaying = members.some((m) => m.isPlaying || m.mode === 'play');
     const anyPowerOn = members.some((m) => m.power);
 
@@ -201,10 +206,13 @@ export function planToggleSyncMember(
 }
 
 /**
- * Plans switching the sync group leader to `newLeaderId` so every member of the existing group
- * joins `newLeaderId`'s playback/queue (`[newLeaderId, ['sync', memberId]]`).
- * Because LMS adopts the first player's playlist/playback when syncing, unsyncing other members
- * first and re-syncing them onto `newLeaderId` cleanly promotes `newLeaderId`.
+ * Plans designating `newLeaderId` as the active lead zone of `currentGroupMemberIds`
+ * WITHOUT destructively unsyncing or stopping already-synchronized group members.
+ *
+ * In LMS, all synced peers share one synchronized playlist & transport clock; unsyncing
+ * active members drops audio and halts playback. We therefore keep already-synced peers
+ * attached (`toUnsync: []`) and only issue `[newLeaderId, ['sync', followerId]]` for
+ * connected group members that are not yet synced with `newLeaderId`.
  */
 export function planLeaderSwitch(
   players: Player[],
@@ -243,26 +251,20 @@ export function planLeaderSwitch(
     }
   }
 
-  // If newLeader is currently synced to someone else, detach it first so its own queue leads
   const currentLeaderGroup = getSyncedMemberIds(players, newLeader.id);
-  const toUnsync: string[] = [];
-  if (currentLeaderGroup.size > 1) {
-    toUnsync.push(newLeader.id);
-    for (const f of followers) {
-      if (Array.from(currentLeaderGroup).some((id) => normId(id) === normId(f.id))) {
-        toUnsync.push(f.id);
-      }
-    }
-  }
+  const alreadySyncedNorms = new Set(Array.from(currentLeaderGroup).map(normId));
 
-  const toSync = followers.map((f) => ({
-    leaderPlayerId: newLeader.id,
-    joiningPlayerId: f.id,
-  }));
+  // Never unsync active group members; only sync followers not already in newLeader's group.
+  const toSync = followers
+    .filter((f) => !alreadySyncedNorms.has(normId(f.id)))
+    .map((f) => ({
+      leaderPlayerId: newLeader.id,
+      joiningPlayerId: f.id,
+    }));
 
   return {
     effectiveLeaderId: newLeader.id,
-    toUnsync,
+    toUnsync: [],
     toSync,
     missingIds,
   };
@@ -332,12 +334,22 @@ export function planUngroupAll(players: Player[]): SyncOperationPlan {
 /**
  * Computes proportional individual zone volumes for a Master Group Volume attenuator.
  * Preserves relative volume balance/offsets across rooms while remaining monotonic from 0 to 100.
+ * Any player IDs in `mutedIds` are excluded from scaling so nudging master UP never slashes
+ * unmuted rooms or inadvertently unmutes muted rooms.
  */
 export function computeProportionalGroupVolumes(
   baseVolumes: Record<string, number>,
   targetMasterVolume: number,
+  mutedIds?: ReadonlySet<string> | readonly string[],
 ): Record<string, number> {
-  const entries = Object.entries(baseVolumes);
+  const mutedNorm = new Set<string>();
+  if (mutedIds) {
+    for (const id of mutedIds) {
+      mutedNorm.add(normId(id));
+    }
+  }
+
+  const entries = Object.entries(baseVolumes).filter(([id]) => !mutedNorm.has(normId(id)));
   if (entries.length === 0) return {};
 
   const target = Math.max(0, Math.min(100, targetMasterVolume));

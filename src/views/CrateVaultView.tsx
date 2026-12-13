@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ChevronRight,
   Disc3,
   Folder,
+  FolderOpen,
   Grid2x2,
   Heart,
   List,
@@ -14,7 +15,9 @@ import {
   Plus,
   Radio,
   Search,
+  Star,
   Tag,
+  Trash2,
   User,
   X,
 } from 'lucide-react';
@@ -26,6 +29,7 @@ import type {
   Artist,
   Favorite,
   Genre,
+  MusicFolderItem,
   Playlist,
   SearchResults,
   Track,
@@ -37,6 +41,7 @@ type VaultSubTab =
   | 'albums'
   | 'artists'
   | 'genres'
+  | 'folders'
   | 'search'
   | 'playlists'
   | 'favorites'
@@ -44,11 +49,17 @@ type VaultSubTab =
 
 const ALBUM_PAGE_SIZE = 48;
 const LIST_PAGE_SIZE = 60;
+const FILTER_DEBOUNCE_MS = 260;
 
 const SUB_TABS: Array<{ id: VaultSubTab; label: string; icon: React.ReactNode }> = [
   { id: 'albums', label: 'Albums', icon: <Disc3 className="h-3.5 w-3.5" aria-hidden="true" /> },
   { id: 'artists', label: 'Artists', icon: <User className="h-3.5 w-3.5" aria-hidden="true" /> },
   { id: 'genres', label: 'Genres', icon: <Tag className="h-3.5 w-3.5" aria-hidden="true" /> },
+  {
+    id: 'folders',
+    label: 'Folders',
+    icon: <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />,
+  },
   { id: 'search', label: 'Search', icon: <Search className="h-3.5 w-3.5" aria-hidden="true" /> },
   {
     id: 'playlists',
@@ -67,6 +78,10 @@ const SUB_TABS: Array<{ id: VaultSubTab; label: string; icon: React.ReactNode }>
   },
 ];
 
+function albumFavoriteUrl(album: Album): string {
+  return `db:album.title=${encodeURIComponent(album.title)}`;
+}
+
 export const CrateVaultView: React.FC = () => {
   const {
     isDemoMode,
@@ -77,6 +92,10 @@ export const CrateVaultView: React.FC = () => {
     getPlaylists,
     getPlaylistTracks,
     getFavorites,
+    favoriteUrls,
+    toggleFavorite,
+    deleteFavorite,
+    getMusicFolder,
     searchLibrary,
     queueAlbum,
     playAlbumFromTrack,
@@ -84,15 +103,18 @@ export const CrateVaultView: React.FC = () => {
     queueGenre,
     queueTrack,
     queuePlaylist,
+    playPlaylistFromTrack,
     playFavorite,
+    playFolderItem,
   } = useLms();
 
   const [subTab, setSubTab] = useState<VaultSubTab>('albums');
 
-  // Albums state
+  // Albums state (debounced search + sequence guard)
   const [albums, setAlbums] = useState<Album[]>([]);
   const [albumsTotal, setAlbumsTotal] = useState<number>(0);
   const [albumSort, setAlbumSort] = useState<AlbumSortOption>('album');
+  const [albumSearchInput, setAlbumSearchInput] = useState<string>('');
   const [albumSearch, setAlbumSearch] = useState<string>('');
   const [albumViewMode, setAlbumViewMode] = useState<'grid' | 'list'>('grid');
   const [albumFilterArtist, setAlbumFilterArtist] = useState<Artist | null>(null);
@@ -102,15 +124,21 @@ export const CrateVaultView: React.FC = () => {
   const [albumTracks, setAlbumTracks] = useState<Track[]>([]);
   const [albumTracksLoading, setAlbumTracksLoading] = useState<boolean>(false);
 
-  // Artists state
+  // Artists state (debounced filter + sequence guard)
   const [artists, setArtists] = useState<Artist[]>([]);
   const [artistsTotal, setArtistsTotal] = useState<number>(0);
+  const [artistFilterInput, setArtistFilterInput] = useState<string>('');
   const [artistFilter, setArtistFilter] = useState<string>('');
   const [artistsLoading, setArtistsLoading] = useState<boolean>(false);
 
   // Genres state
   const [genres, setGenres] = useState<Genre[]>([]);
   const [genresLoading, setGenresLoading] = useState<boolean>(false);
+
+  // Music Folders state
+  const [folderPath, setFolderPath] = useState<Array<{ id: string; name: string }>>([]);
+  const [folderItems, setFolderItems] = useState<MusicFolderItem[]>([]);
+  const [foldersLoading, setFoldersLoading] = useState<boolean>(false);
 
   // Search state
   const [searchInput, setSearchInput] = useState<string>('');
@@ -132,19 +160,58 @@ export const CrateVaultView: React.FC = () => {
 
   const [viewError, setViewError] = useState<string | null>(null);
 
-  // Reset cached lists when switching Live <-> Demo
+  // Per-domain request sequence refs to prevent stale out-of-order responses
+  const albumsReqSeqRef = useRef<number>(0);
+  const albumTracksReqSeqRef = useRef<number>(0);
+  const artistsReqSeqRef = useRef<number>(0);
+  const genresReqSeqRef = useRef<number>(0);
+  const foldersReqSeqRef = useRef<number>(0);
+  const playlistsReqSeqRef = useRef<number>(0);
+  const playlistTracksReqSeqRef = useRef<number>(0);
+  const favoritesReqSeqRef = useRef<number>(0);
+  const searchReqSeqRef = useRef<number>(0);
+
+  // Debounce albumSearchInput -> albumSearch
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setAlbumSearch(albumSearchInput);
+    }, FILTER_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [albumSearchInput]);
+
+  // Debounce artistFilterInput -> artistFilter
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setArtistFilter(artistFilterInput);
+    }, FILTER_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [artistFilterInput]);
+
+  // Reset cached lists AND filters cleanly when switching Live <-> Demo
   useEffect(() => {
     setSelectedAlbum(null);
     setAlbumTracks([]);
+    setAlbumSearchInput('');
+    setAlbumSearch('');
+    setAlbumFilterArtist(null);
+    setAlbumFilterGenre(null);
+    setArtistFilterInput('');
+    setArtistFilter('');
     setExpandedPlaylistId(null);
     setPlaylistTracks([]);
     setFavPath([]);
+    setFolderPath([]);
+    setFolderItems([]);
+    setSearchInput('');
+    setSearchQuery('');
     setSearchResults(null);
+    setViewError(null);
   }, [isDemoMode]);
 
   // Load Albums
   const fetchAlbumsPage = useCallback(
     async (start: number, append: boolean) => {
+      const seq = ++albumsReqSeqRef.current;
       setAlbumsLoading(true);
       setViewError(null);
       try {
@@ -156,12 +223,16 @@ export const CrateVaultView: React.FC = () => {
           artistId: albumFilterArtist?.id,
           genreId: albumFilterGenre?.id,
         });
+        if (seq !== albumsReqSeqRef.current) return;
         setAlbums((prev) => (append ? [...prev, ...res.items] : res.items));
         setAlbumsTotal(res.total);
       } catch (err) {
+        if (seq !== albumsReqSeqRef.current) return;
         setViewError(err instanceof Error ? err.message : String(err));
       } finally {
-        setAlbumsLoading(false);
+        if (seq === albumsReqSeqRef.current) {
+          setAlbumsLoading(false);
+        }
       }
     },
     [getAlbums, albumSort, albumSearch, albumFilterArtist?.id, albumFilterGenre?.id],
@@ -176,17 +247,22 @@ export const CrateVaultView: React.FC = () => {
   // Open Album Detail
   const openAlbumDetail = useCallback(
     async (album: Album) => {
+      const seq = ++albumTracksReqSeqRef.current;
       setSelectedAlbum(album);
       setAlbumTracks([]);
       setAlbumTracksLoading(true);
       setViewError(null);
       try {
         const tracks = await getAlbumTracks(album.id);
+        if (seq !== albumTracksReqSeqRef.current) return;
         setAlbumTracks(tracks);
       } catch (err) {
+        if (seq !== albumTracksReqSeqRef.current) return;
         setViewError(err instanceof Error ? err.message : String(err));
       } finally {
-        setAlbumTracksLoading(false);
+        if (seq === albumTracksReqSeqRef.current) {
+          setAlbumTracksLoading(false);
+        }
       }
     },
     [getAlbumTracks],
@@ -195,16 +271,21 @@ export const CrateVaultView: React.FC = () => {
   // Load Artists
   const fetchArtistsPage = useCallback(
     async (start: number, append: boolean) => {
+      const seq = ++artistsReqSeqRef.current;
       setArtistsLoading(true);
       setViewError(null);
       try {
         const res = await getArtists(start, LIST_PAGE_SIZE, artistFilter.trim() || undefined);
+        if (seq !== artistsReqSeqRef.current) return;
         setArtists((prev) => (append ? [...prev, ...res.items] : res.items));
         setArtistsTotal(res.total);
       } catch (err) {
+        if (seq !== artistsReqSeqRef.current) return;
         setViewError(err instanceof Error ? err.message : String(err));
       } finally {
-        setArtistsLoading(false);
+        if (seq === artistsReqSeqRef.current) {
+          setArtistsLoading(false);
+        }
       }
     },
     [getArtists, artistFilter],
@@ -219,53 +300,118 @@ export const CrateVaultView: React.FC = () => {
   // Load Genres
   useEffect(() => {
     if (subTab !== 'genres') return;
+    const seq = ++genresReqSeqRef.current;
     setGenresLoading(true);
     setViewError(null);
     void getGenres(0, 200)
-      .then((res) => setGenres(res.items))
-      .catch((err) => setViewError(err instanceof Error ? err.message : String(err)))
-      .finally(() => setGenresLoading(false));
+      .then((res) => {
+        if (seq !== genresReqSeqRef.current) return;
+        setGenres(res.items);
+      })
+      .catch((err) => {
+        if (seq !== genresReqSeqRef.current) return;
+        setViewError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (seq === genresReqSeqRef.current) {
+          setGenresLoading(false);
+        }
+      });
   }, [subTab, getGenres, isDemoMode]);
+
+  // Load Music Folders
+  const currentFolderId = folderPath.length > 0 ? folderPath[folderPath.length - 1].id : undefined;
+  useEffect(() => {
+    if (subTab !== 'folders') return;
+    const seq = ++foldersReqSeqRef.current;
+    setFoldersLoading(true);
+    setViewError(null);
+    void getMusicFolder(currentFolderId)
+      .then((items) => {
+        if (seq !== foldersReqSeqRef.current) return;
+        setFolderItems(items);
+      })
+      .catch((err) => {
+        if (seq !== foldersReqSeqRef.current) return;
+        setViewError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (seq === foldersReqSeqRef.current) {
+          setFoldersLoading(false);
+        }
+      });
+  }, [subTab, getMusicFolder, currentFolderId, isDemoMode]);
 
   // Load Playlists
   useEffect(() => {
     if (subTab !== 'playlists') return;
+    const seq = ++playlistsReqSeqRef.current;
     setPlaylistsLoading(true);
     setViewError(null);
     void getPlaylists(0, 100)
-      .then((res) => setPlaylists(res.items))
-      .catch((err) => setViewError(err instanceof Error ? err.message : String(err)))
-      .finally(() => setPlaylistsLoading(false));
+      .then((res) => {
+        if (seq !== playlistsReqSeqRef.current) return;
+        setPlaylists(res.items);
+      })
+      .catch((err) => {
+        if (seq !== playlistsReqSeqRef.current) return;
+        setViewError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (seq === playlistsReqSeqRef.current) {
+          setPlaylistsLoading(false);
+        }
+      });
   }, [subTab, getPlaylists, isDemoMode]);
 
   // Load Favorites
   const currentFavId = favPath.length > 0 ? favPath[favPath.length - 1].id : undefined;
-  useEffect(() => {
-    if (subTab !== 'favorites') return;
+  const loadFavoritesList = useCallback(async () => {
+    const seq = ++favoritesReqSeqRef.current;
     setFavoritesLoading(true);
     setViewError(null);
-    void getFavorites(currentFavId)
-      .then((items) => setFavorites(items))
-      .catch((err) => setViewError(err instanceof Error ? err.message : String(err)))
-      .finally(() => setFavoritesLoading(false));
-  }, [subTab, getFavorites, currentFavId, isDemoMode]);
+    try {
+      const items = await getFavorites(currentFavId);
+      if (seq !== favoritesReqSeqRef.current) return;
+      setFavorites(items);
+    } catch (err) {
+      if (seq !== favoritesReqSeqRef.current) return;
+      setViewError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (seq === favoritesReqSeqRef.current) {
+        setFavoritesLoading(false);
+      }
+    }
+  }, [getFavorites, currentFavId]);
+
+  useEffect(() => {
+    if (subTab === 'favorites') {
+      void loadFavoritesList();
+    }
+  }, [subTab, loadFavoritesList, isDemoMode]);
 
   const handleTogglePlaylist = async (playlistId: string) => {
     if (expandedPlaylistId === playlistId) {
+      playlistTracksReqSeqRef.current += 1;
       setExpandedPlaylistId(null);
       setPlaylistTracks([]);
       return;
     }
+    const seq = ++playlistTracksReqSeqRef.current;
     setExpandedPlaylistId(playlistId);
     setPlaylistTracks([]);
     setPlaylistTracksLoading(true);
     try {
       const tracks = await getPlaylistTracks(playlistId);
+      if (seq !== playlistTracksReqSeqRef.current) return;
       setPlaylistTracks(tracks);
     } catch (err) {
+      if (seq !== playlistTracksReqSeqRef.current) return;
       setViewError(err instanceof Error ? err.message : String(err));
     } finally {
-      setPlaylistTracksLoading(false);
+      if (seq === playlistTracksReqSeqRef.current) {
+        setPlaylistTracksLoading(false);
+      }
     }
   };
 
@@ -273,17 +419,27 @@ export const CrateVaultView: React.FC = () => {
     e.preventDefault();
     const term = searchInput.trim();
     if (!term) return;
+    const seq = ++searchReqSeqRef.current;
     setSearchQuery(term);
     setSearchLoading(true);
     setViewError(null);
     try {
       const res = await searchLibrary(term, 30);
+      if (seq !== searchReqSeqRef.current) return;
       setSearchResults(res);
     } catch (err) {
+      if (seq !== searchReqSeqRef.current) return;
       setViewError(err instanceof Error ? err.message : String(err));
     } finally {
-      setSearchLoading(false);
+      if (seq === searchReqSeqRef.current) {
+        setSearchLoading(false);
+      }
     }
+  };
+
+  const handleDeleteFavorite = async (favId: string) => {
+    await deleteFavorite(favId);
+    await loadFavoritesList();
   };
 
   const drillToArtist = (artist: Artist) => {
@@ -299,6 +455,11 @@ export const CrateVaultView: React.FC = () => {
     setSelectedAlbum(null);
     setSubTab('albums');
   };
+
+  const selectedAlbumFavUrl = selectedAlbum ? albumFavoriteUrl(selectedAlbum) : '';
+  const selectedAlbumIsFav = Boolean(
+    selectedAlbumFavUrl && favoriteUrls.has(selectedAlbumFavUrl),
+  );
 
   return (
     <div className="mx-auto flex w-full max-w-7xl flex-col gap-4">
@@ -320,6 +481,7 @@ export const CrateVaultView: React.FC = () => {
                 aria-pressed={active}
                 onClick={() => {
                   setSubTab(tab.id);
+                  setViewError(null);
                   if (tab.id !== 'albums') setSelectedAlbum(null);
                 }}
                 className="hifi-btn hifi-btn-latch min-h-[2.1rem] px-2.5 text-xs font-semibold tracking-wider uppercase"
@@ -406,6 +568,29 @@ export const CrateVaultView: React.FC = () => {
                       <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>Add to Queue</span>
                     </button>
+                    <button
+                      type="button"
+                      aria-pressed={selectedAlbumIsFav}
+                      onClick={() =>
+                        void toggleFavorite({
+                          url: selectedAlbumFavUrl,
+                          title: `${selectedAlbum.title} — ${selectedAlbum.artist}`,
+                          type: 'playlist',
+                          icon: selectedAlbum.artworkUrl,
+                        })
+                      }
+                      className={
+                        selectedAlbumIsFav
+                          ? 'hifi-btn hifi-btn-lamp min-h-[2.3rem] px-3 text-xs font-semibold tracking-wider uppercase'
+                          : 'hifi-btn min-h-[2.3rem] px-3 text-xs font-semibold tracking-wider uppercase'
+                      }
+                    >
+                      <Star
+                        className={`h-3.5 w-3.5 ${selectedAlbumIsFav ? 'fill-current' : ''}`}
+                        aria-hidden="true"
+                      />
+                      <span>{selectedAlbumIsFav ? 'Favorited' : 'Favorite'}</span>
+                    </button>
                   </div>
                 </div>
               </div>
@@ -420,67 +605,100 @@ export const CrateVaultView: React.FC = () => {
                 </div>
               ) : (
                 <ol className="flex flex-col gap-1.5">
-                  {albumTracks.map((track, idx) => (
-                    <li
-                      key={`${track.id}-${idx}`}
-                      className="hifi-panel-recessed flex items-center justify-between gap-2 rounded px-2.5 py-2"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => void playAlbumFromTrack(selectedAlbum.id, idx)}
-                        className="group flex min-w-0 flex-1 items-center gap-2.5 text-left focus-visible:outline-2 focus-visible:outline-offset-2"
+                  {albumTracks.map((track, idx) => {
+                    const isTrackFav = Boolean(track.url && favoriteUrls.has(track.url));
+                    return (
+                      <li
+                        key={`${track.id}-${idx}`}
+                        className="hifi-panel-recessed flex items-center justify-between gap-2 rounded px-2.5 py-2"
                       >
-                        <span className="hifi-mono w-7 shrink-0 text-right text-xs text-[var(--hifi-text-muted)]">
-                          {String(track.trackNumber ?? idx + 1).padStart(2, '0')}
-                        </span>
-                        <Play
-                          className="h-3.5 w-3.5 shrink-0 text-[var(--hifi-text-muted)] group-hover:text-[var(--hifi-lamp-text)]"
-                          aria-hidden="true"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate text-sm font-medium text-[var(--hifi-text)]">
-                            {track.title}
-                          </div>
-                          {track.artist && track.artist !== selectedAlbum.artist && (
-                            <div className="truncate text-xs text-[var(--hifi-text-muted)]">
-                              {track.artist}
-                            </div>
-                          )}
-                        </div>
-                      </button>
-
-                      <div className="flex shrink-0 items-center gap-2">
-                        {track.telemetry.codec !== '---' && (
-                          <span className="hifi-badge hifi-mono hidden px-1.5 py-0.5 text-[10px] sm:inline-flex">
-                            {track.telemetry.isHiRes
-                              ? `${track.telemetry.codec} ${track.telemetry.bitDepthLabel}/${track.telemetry.sampleRateLabel}`
-                              : track.telemetry.codec}
+                        <button
+                          type="button"
+                          onClick={() => void playAlbumFromTrack(selectedAlbum.id, idx)}
+                          className="group flex min-w-0 flex-1 items-center gap-2.5 text-left focus-visible:outline-2 focus-visible:outline-offset-2"
+                        >
+                          <span className="hifi-mono w-7 shrink-0 text-right text-xs text-[var(--hifi-text-muted)]">
+                            {String(track.trackNumber ?? idx + 1).padStart(2, '0')}
                           </span>
-                        )}
-                        <span className="hifi-mono text-xs text-[var(--hifi-text-muted)]">
-                          {formatDuration(track.duration)}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => void queueTrack(track.id, 'insert')}
-                          title="Queue track next"
-                          aria-label={`Play ${track.title} next`}
-                          className="hifi-btn min-h-[1.9rem] min-w-[1.9rem] px-1.5"
-                        >
-                          <ListPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                          <Play
+                            className="h-3.5 w-3.5 shrink-0 text-[var(--hifi-text-muted)] group-hover:text-[var(--hifi-lamp-text)]"
+                            aria-hidden="true"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-sm font-medium text-[var(--hifi-text)]">
+                              {track.title}
+                            </div>
+                            {track.artist && track.artist !== selectedAlbum.artist && (
+                              <div className="truncate text-xs text-[var(--hifi-text-muted)]">
+                                {track.artist}
+                              </div>
+                            )}
+                          </div>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => void queueTrack(track.id, 'add')}
-                          title="Add track to queue"
-                          aria-label={`Add ${track.title} to queue`}
-                          className="hifi-btn min-h-[1.9rem] min-w-[1.9rem] px-1.5"
-                        >
-                          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                        </button>
-                      </div>
-                    </li>
-                  ))}
+
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {track.telemetry.codec !== '---' && (
+                            <span className="hifi-badge hifi-mono hidden px-1.5 py-0.5 text-[10px] sm:inline-flex">
+                              {track.telemetry.isHiRes
+                                ? `${track.telemetry.codec} ${track.telemetry.bitDepthLabel}/${track.telemetry.sampleRateLabel}`
+                                : track.telemetry.codec}
+                            </span>
+                          )}
+                          <span className="hifi-mono text-xs text-[var(--hifi-text-muted)]">
+                            {formatDuration(track.duration)}
+                          </span>
+                          {track.url && (
+                            <button
+                              type="button"
+                              aria-pressed={isTrackFav}
+                              onClick={() =>
+                                void toggleFavorite({
+                                  url: track.url!,
+                                  title: `${track.title} — ${track.artist}`,
+                                  type: 'audio',
+                                  icon: track.artworkUrl,
+                                })
+                              }
+                              aria-label={
+                                isTrackFav
+                                  ? `Remove ${track.title} from Favorites`
+                                  : `Save ${track.title} to Favorites`
+                              }
+                              title={isTrackFav ? 'Remove from Favorites' : 'Save to Favorites'}
+                              className={
+                                isTrackFav
+                                  ? 'hifi-btn hifi-btn-lamp min-h-[2rem] min-w-[2rem] px-1.5'
+                                  : 'hifi-btn min-h-[2rem] min-w-[2rem] px-1.5'
+                              }
+                            >
+                              <Star
+                                className={`h-3.5 w-3.5 ${isTrackFav ? 'fill-current' : ''}`}
+                                aria-hidden="true"
+                              />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void queueTrack(track.id, 'insert')}
+                            title="Queue track next"
+                            aria-label={`Play ${track.title} next`}
+                            className="hifi-btn min-h-[2rem] min-w-[2rem] px-1.5"
+                          >
+                            <ListPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void queueTrack(track.id, 'add')}
+                            title="Add track to queue"
+                            aria-label={`Add ${track.title} to queue`}
+                            className="hifi-btn min-h-[2rem] min-w-[2rem] px-1.5"
+                          >
+                            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
                 </ol>
               )}
             </div>
@@ -491,8 +709,8 @@ export const CrateVaultView: React.FC = () => {
                 <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
                   <input
                     type="search"
-                    value={albumSearch}
-                    onChange={(e) => setAlbumSearch(e.target.value)}
+                    value={albumSearchInput}
+                    onChange={(e) => setAlbumSearchInput(e.target.value)}
                     aria-label="Filter albums"
                     placeholder="Filter albums..."
                     className="hifi-input min-h-[2.2rem] min-w-[11rem] flex-1 sm:max-w-xs px-3 text-xs"
@@ -598,7 +816,7 @@ export const CrateVaultView: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => void queueAlbum(album.id, 'load')}
-                          className="hifi-btn hifi-btn-primary min-h-[1.85rem] flex-1 px-2 text-[10px] font-semibold uppercase"
+                          className="hifi-btn hifi-btn-primary min-h-[2rem] flex-1 px-2 text-[10px] font-semibold uppercase"
                         >
                           <Play className="h-3 w-3 fill-current" aria-hidden="true" />
                           <span>Play</span>
@@ -608,7 +826,7 @@ export const CrateVaultView: React.FC = () => {
                           onClick={() => void queueAlbum(album.id, 'add')}
                           aria-label={`Add ${album.title} to queue`}
                           title="Add to Queue"
-                          className="hifi-btn min-h-[1.85rem] min-w-[1.95rem] px-1.5"
+                          className="hifi-btn min-h-[2rem] min-w-[2rem] px-1.5"
                         >
                           <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
@@ -691,8 +909,8 @@ export const CrateVaultView: React.FC = () => {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <input
               type="search"
-              value={artistFilter}
-              onChange={(e) => setArtistFilter(e.target.value)}
+              value={artistFilterInput}
+              onChange={(e) => setArtistFilterInput(e.target.value)}
               aria-label="Filter artists"
               placeholder="Filter artists..."
               className="hifi-input min-h-[2.2rem] min-w-[12rem] flex-1 sm:max-w-xs px-3 text-xs"
@@ -735,7 +953,7 @@ export const CrateVaultView: React.FC = () => {
                       type="button"
                       onClick={() => void queueArtist(artist.id, 'load')}
                       aria-label={`Play all by ${artist.name}`}
-                      className="hifi-btn hifi-btn-primary min-h-[1.9rem] px-2 text-[10px] font-semibold uppercase"
+                      className="hifi-btn hifi-btn-primary min-h-[2rem] px-2 text-[10px] font-semibold uppercase"
                     >
                       <Play className="h-3 w-3 fill-current" aria-hidden="true" />
                     </button>
@@ -743,7 +961,7 @@ export const CrateVaultView: React.FC = () => {
                       type="button"
                       onClick={() => void queueArtist(artist.id, 'add')}
                       aria-label={`Add ${artist.name} to queue`}
-                      className="hifi-btn min-h-[1.9rem] px-2"
+                      className="hifi-btn min-h-[2rem] px-2"
                     >
                       <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
@@ -804,7 +1022,7 @@ export const CrateVaultView: React.FC = () => {
                       type="button"
                       onClick={() => void queueGenre(genre.id, 'load')}
                       aria-label={`Play genre ${genre.name}`}
-                      className="hifi-btn hifi-btn-primary min-h-[1.9rem] px-2"
+                      className="hifi-btn hifi-btn-primary min-h-[2rem] px-2"
                     >
                       <Play className="h-3 w-3 fill-current" aria-hidden="true" />
                     </button>
@@ -812,13 +1030,146 @@ export const CrateVaultView: React.FC = () => {
                       type="button"
                       onClick={() => void queueGenre(genre.id, 'add')}
                       aria-label={`Add genre ${genre.name} to queue`}
-                      className="hifi-btn min-h-[1.9rem] px-2"
+                      className="hifi-btn min-h-[2rem] px-2"
                     >
                       <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
                   </div>
                 </li>
               ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {/* MUSIC FOLDERS SUB-TAB */}
+      {subTab === 'folders' && (
+        <div className="hifi-panel flex flex-col gap-3 rounded-md p-3.5">
+          <div className="hifi-panel-recessed flex flex-wrap items-center gap-1 rounded px-3 py-2 text-xs">
+            {folderPath.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setFolderPath((prev) => prev.slice(0, -1))}
+                className="hifi-btn mr-1 min-h-[2rem] px-2 text-[11px] font-semibold uppercase"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Up</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setFolderPath([])}
+              className="hifi-engraved font-bold tracking-wider text-[var(--hifi-text)] uppercase"
+            >
+              MUSIC FOLDERS
+            </button>
+            {folderPath.map((crumb, idx) => (
+              <React.Fragment key={`${crumb.id}-${idx}`}>
+                <ChevronRight
+                  className="h-3.5 w-3.5 text-[var(--hifi-text-muted)]"
+                  aria-hidden="true"
+                />
+                <button
+                  type="button"
+                  onClick={() => setFolderPath((prev) => prev.slice(0, idx + 1))}
+                  className="max-w-[14rem] truncate font-semibold text-[var(--hifi-text)] hover:underline"
+                >
+                  {crumb.name}
+                </button>
+              </React.Fragment>
+            ))}
+          </div>
+
+          {foldersLoading ? (
+            <div className="hifi-panel-recessed rounded p-6 text-center text-xs text-[var(--hifi-text-muted)]">
+              Reading directory contents...
+            </div>
+          ) : folderItems.length === 0 ? (
+            <div className="hifi-panel-recessed rounded p-6 text-center text-xs text-[var(--hifi-text-muted)]">
+              No items found in this folder.
+            </div>
+          ) : (
+            <ul className="flex flex-col gap-2">
+              {folderItems.map((item) => {
+                const isFolder = item.type === 'folder';
+                return (
+                  <li
+                    key={`${item.type}-${item.id}`}
+                    className="hifi-panel-recessed flex flex-wrap items-center justify-between gap-2 rounded-md p-2.5"
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                      {isFolder ? (
+                        <Folder
+                          className="h-4 w-4 shrink-0 text-[var(--hifi-lamp-text)]"
+                          aria-hidden="true"
+                        />
+                      ) : item.type === 'playlist' ? (
+                        <ListMusic
+                          className="h-4 w-4 shrink-0 text-[var(--hifi-lamp-text)]"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <Music2
+                          className="h-4 w-4 shrink-0 text-[var(--hifi-text-muted)]"
+                          aria-hidden="true"
+                        />
+                      )}
+                      {isFolder ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFolderPath((prev) => [...prev, { id: item.id, name: item.name }])
+                          }
+                          className="truncate text-left text-sm font-semibold text-[var(--hifi-text)] hover:underline"
+                        >
+                          {item.name}
+                        </button>
+                      ) : (
+                        <span className="truncate text-sm font-medium text-[var(--hifi-text)]">
+                          {item.name}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {isFolder && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFolderPath((prev) => [...prev, { id: item.id, name: item.name }])
+                          }
+                          className="hifi-btn min-h-[2rem] px-2.5 text-[11px] font-semibold uppercase"
+                        >
+                          <span>Open</span>
+                          <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void playFolderItem(item, 'load')}
+                        className="hifi-btn hifi-btn-primary min-h-[2rem] px-2.5 text-[11px] font-semibold uppercase"
+                      >
+                        <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                        <span>Play</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void playFolderItem(item, 'insert')}
+                        className="hifi-btn min-h-[2rem] px-2 text-[11px] uppercase"
+                      >
+                        Next
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void playFolderItem(item, 'add')}
+                        className="hifi-btn min-h-[2rem] px-2 text-[11px] uppercase"
+                      >
+                        Add
+                      </button>
+                    </div>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </div>
@@ -894,7 +1245,7 @@ export const CrateVaultView: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => void queueAlbum(album.id, 'load')}
-                          className="hifi-btn hifi-btn-primary min-h-[1.9rem] px-2"
+                          className="hifi-btn hifi-btn-primary min-h-[2rem] px-2"
                           aria-label={`Play ${album.title}`}
                         >
                           <Play className="h-3 w-3 fill-current" aria-hidden="true" />
@@ -960,7 +1311,7 @@ export const CrateVaultView: React.FC = () => {
                             type="button"
                             onClick={() => void queueTrack(track.id, 'load')}
                             aria-label={`Play ${track.title}`}
-                            className="hifi-btn hifi-btn-primary min-h-[1.9rem] px-2"
+                            className="hifi-btn hifi-btn-primary min-h-[2rem] px-2"
                           >
                             <Play className="h-3 w-3 fill-current" aria-hidden="true" />
                           </button>
@@ -968,7 +1319,7 @@ export const CrateVaultView: React.FC = () => {
                             type="button"
                             onClick={() => void queueTrack(track.id, 'insert')}
                             aria-label={`Play ${track.title} next`}
-                            className="hifi-btn min-h-[1.9rem] px-2"
+                            className="hifi-btn min-h-[2rem] px-2"
                           >
                             <ListPlus className="h-3.5 w-3.5" aria-hidden="true" />
                           </button>
@@ -976,7 +1327,7 @@ export const CrateVaultView: React.FC = () => {
                             type="button"
                             onClick={() => void queueTrack(track.id, 'add')}
                             aria-label={`Add ${track.title} to queue`}
-                            className="hifi-btn min-h-[1.9rem] px-2"
+                            className="hifi-btn min-h-[2rem] px-2"
                           >
                             <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                           </button>
@@ -1005,14 +1356,14 @@ export const CrateVaultView: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => void queuePlaylist(pl.id, 'load')}
-                            className="hifi-btn hifi-btn-primary min-h-[1.9rem] px-2.5 text-[11px] font-semibold uppercase"
+                            className="hifi-btn hifi-btn-primary min-h-[2rem] px-2.5 text-[11px] font-semibold uppercase"
                           >
                             Play
                           </button>
                           <button
                             type="button"
                             onClick={() => void queuePlaylist(pl.id, 'add')}
-                            className="hifi-btn min-h-[1.9rem] px-2 text-[11px] uppercase"
+                            className="hifi-btn min-h-[2rem] px-2 text-[11px] uppercase"
                           >
                             Add
                           </button>
@@ -1105,26 +1456,31 @@ export const CrateVaultView: React.FC = () => {
                                 key={`${t.id}-${idx}`}
                                 className="flex items-center justify-between gap-2 rounded px-2 py-1 text-xs"
                               >
-                                <div className="flex min-w-0 flex-1 items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => void playPlaylistFromTrack(pl.id, idx)}
+                                  className="group flex min-w-0 flex-1 items-center gap-2 text-left focus-visible:outline-2 focus-visible:outline-offset-2"
+                                >
                                   <span className="hifi-mono w-6 text-right text-[11px] text-[var(--hifi-text-muted)]">
                                     {idx + 1}.
                                   </span>
-                                  <span className="truncate font-medium text-[var(--hifi-text)]">
+                                  <span className="truncate font-medium text-[var(--hifi-text)] group-hover:underline">
                                     {t.title}
                                   </span>
                                   <span className="hidden truncate text-[var(--hifi-text-muted)] sm:inline">
                                     — {t.artist}
                                   </span>
-                                </div>
+                                </button>
                                 <div className="flex shrink-0 items-center gap-1.5">
                                   <span className="hifi-mono text-[11px] text-[var(--hifi-text-muted)]">
                                     {formatDuration(t.duration)}
                                   </span>
                                   <button
                                     type="button"
-                                    onClick={() => void queueTrack(t.id, 'load')}
-                                    aria-label={`Play ${t.title}`}
-                                    className="hifi-btn min-h-[1.7rem] px-1.5"
+                                    onClick={() => void playPlaylistFromTrack(pl.id, idx)}
+                                    aria-label={`Play playlist from ${t.title}`}
+                                    title="Play playlist from this track"
+                                    className="hifi-btn min-h-[2rem] min-w-[2rem] px-1.5"
                                   >
                                     <Play className="h-3 w-3" aria-hidden="true" />
                                   </button>
@@ -1151,7 +1507,7 @@ export const CrateVaultView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setFavPath((prev) => prev.slice(0, -1))}
-                className="hifi-btn mr-1 min-h-[1.85rem] px-2 text-[11px] font-semibold uppercase"
+                className="hifi-btn mr-1 min-h-[2rem] px-2 text-[11px] font-semibold uppercase"
               >
                 <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Back</span>
@@ -1197,7 +1553,13 @@ export const CrateVaultView: React.FC = () => {
                   className="hifi-panel-recessed flex flex-wrap items-center justify-between gap-2 rounded-md p-2.5"
                 >
                   <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                    {fav.hasItems ? (
+                    {fav.image ? (
+                      <AlbumSleeve
+                        src={fav.image}
+                        alt=""
+                        className="h-9 w-9 shrink-0"
+                      />
+                    ) : fav.hasItems ? (
                       <Folder
                         className="h-4 w-4 shrink-0 text-[var(--hifi-lamp-text)]"
                         aria-hidden="true"
@@ -1264,6 +1626,15 @@ export const CrateVaultView: React.FC = () => {
                         </button>
                       </>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteFavorite(fav.id)}
+                      aria-label={`Remove ${fav.name} from Favorites`}
+                      title="Remove Favorite"
+                      className="hifi-btn hifi-btn-danger min-h-[2rem] min-w-[2rem] px-1.5"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
                   </div>
                 </li>
               ))}

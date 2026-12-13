@@ -8,7 +8,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { formatSleepCountdown } from '@/lms/seekInterpolation';
-import { useLms } from '@/state';
+import { useLms, useSleepCountdown } from '@/state';
 
 export type DeckTabId = 'deck' | 'vault' | 'zones' | 'queue' | 'bay';
 
@@ -43,7 +43,10 @@ export const HiFiHeaderBar: React.FC<HiFiHeaderBarProps> = ({
     rescanProgress?.percent !== undefined
       ? Math.round(rescanProgress.percent)
       : undefined;
-  const sleepRemaining = status?.sleepRemainingSec ?? 0;
+  const sleepRemaining = useSleepCountdown(
+    status?.sleepRemainingSec ?? 0,
+    status?.updatedAt,
+  );
 
   const jewelColor =
     connectionStatus === 'connected' || connectionStatus === 'demo'
@@ -58,7 +61,9 @@ export const HiFiHeaderBar: React.FC<HiFiHeaderBarProps> = ({
       ? 'LMS LOCK'
       : connectionStatus === 'connecting'
         ? 'LOCKING'
-        : 'OFFLINE';
+        : connectionStatus === 'auth_error'
+          ? 'AUTH REQ'
+          : 'OFFLINE';
 
   const cycleLampColor = () => {
     updatePreferences({
@@ -67,7 +72,7 @@ export const HiFiHeaderBar: React.FC<HiFiHeaderBarProps> = ({
   };
 
   return (
-    <header className="hifi-panel shrink-0 rounded-none border-x-0 border-t-0 px-3 py-2 sm:px-5 sm:py-2.5">
+    <header className="hifi-panel hifi-safe-top shrink-0 rounded-none border-x-0 border-t-0 px-3 py-2 sm:px-5 sm:py-2.5">
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
         {/* Engraved Model Badge & Signal Link Jewel */}
         <div className="flex min-w-0 items-center gap-2.5">

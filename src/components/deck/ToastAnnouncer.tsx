@@ -36,7 +36,7 @@ export const ToastAnnouncer: React.FC<ToastAnnouncerProps> = ({ toasts, onDismis
     <div
       aria-live="polite"
       aria-atomic="false"
-      className="pointer-events-none fixed right-3 bottom-56 z-40 flex w-[min(22rem,calc(100vw-1.5rem))] flex-col gap-2 sm:right-10 sm:bottom-56"
+      className="pointer-events-none fixed right-[max(0.75rem,env(safe-area-inset-right,0px))] bottom-[calc(14rem+env(safe-area-inset-bottom,0px))] z-40 flex w-[min(22rem,calc(100vw-1.5rem))] flex-col gap-2 sm:right-[max(2.5rem,env(safe-area-inset-right,0px))]"
     >
       {toasts.map((toast) => (
         <div

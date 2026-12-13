@@ -83,12 +83,12 @@ describe('LMS JSON-RPC Transport, Artwork URLs & CLI Parser', () => {
     );
   });
 
-  it('builds relative-only LMS artwork URLs with zero hardcoded hosts', () => {
+  it('builds relative-only LMS artwork URLs with 300px default and 600px HiDPI Now Playing sizing', () => {
     expect(buildRelativeArtworkUrl({ coverId: 'abc123' })).toBe(
-      '/music/abc123/cover_500x500_o',
+      '/music/abc123/cover_300x300_o',
     );
-    expect(buildRelativeArtworkUrl({ artworkTrackId: '42', size: 300 })).toBe(
-      '/music/42/cover_300x300_o',
+    expect(buildRelativeArtworkUrl({ artworkTrackId: '42', size: 600 })).toBe(
+      '/music/42/cover_600x600_o',
     );
     expect(buildRelativeArtworkUrl({ coverId: '0' })).toBeUndefined();
     expect(
@@ -182,6 +182,20 @@ describe('LMS JSON-RPC Transport, Artwork URLs & CLI Parser', () => {
       isServerCommand: false,
       explicitPlayer: true,
     });
+
+    // Reject bare 1-token prefixes with no command
+    expect(() => parseCliCommand('@server', opts)).toThrow(/Missing LMS command/i);
+    expect(() => parseCliCommand('@active', opts)).toThrow(/Missing LMS command/i);
+    expect(() => parseCliCommand('-', opts)).toThrow(/Missing LMS command/i);
+    expect(() => parseCliCommand('""', opts)).toThrow(/Missing LMS command/i);
+
+    // Warn cleanly on 0-player player-scoped commands, but not on server commands
+    const noPlayerWarn = parseCliCommand('mixer volume 50', { activePlayerId: '' });
+    expect(noPlayerWarn.playerId).toBe('');
+    expect(noPlayerWarn.warning).toMatch(/No active speaker zone/i);
+
+    const noPlayerServer = parseCliCommand('serverstatus 0 10', { activePlayerId: '' });
+    expect(noPlayerServer.warning).toBeUndefined();
   });
 
   it('executes raw CLI commands over /jsonrpc.js and measures duration', async () => {

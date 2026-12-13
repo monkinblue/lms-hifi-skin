@@ -8,6 +8,7 @@ import {
   formatLibraryDuration,
   formatRemainingTime,
   formatSleepCountdown,
+  normalizeCodecLabel,
   reconcileSeekHeartbeat,
   recordPendingSeek,
   sampleSeekClock,
@@ -145,5 +146,49 @@ describe('Seek Interpolation, Anti-Jitter Clock & Audio Telemetry Formatters', (
     expect(radio.isLiveStream).toBe(true);
     expect(radio.isLossless).toBe(false);
     expect(radio.summary).toBe('MP3 // 44.1 KHZ // 256 KBPS // LIVE');
+  });
+
+  it('normalizes Opus, WavPack, and Apple Lossless codecs without misclassifying as OGG/WAV/AAC', () => {
+    expect(normalizeCodecLabel('Ogg Opus')).toBe('OPUS');
+    expect(normalizeCodecLabel('ops')).toBe('OPUS');
+    expect(normalizeCodecLabel('ogg')).toBe('OGG');
+
+    expect(normalizeCodecLabel('WavPack')).toBe('WV');
+    expect(normalizeCodecLabel('wv')).toBe('WV');
+    expect(normalizeCodecLabel('wav')).toBe('WAV');
+
+    expect(normalizeCodecLabel('MP4 (Apple Lossless)')).toBe('ALAC');
+    expect(normalizeCodecLabel('Apple Lossless')).toBe('ALAC');
+    expect(normalizeCodecLabel('alac')).toBe('ALAC');
+    expect(normalizeCodecLabel('m4a')).toBe('AAC');
+
+    const wavpack = buildAudioTelemetry({
+      type: 'WavPack',
+      sampleRate: 96000,
+      sampleSize: 24,
+      duration: 240,
+    });
+    expect(wavpack.codec).toBe('WV');
+    expect(wavpack.isLossless).toBe(true);
+    expect(wavpack.isHiRes).toBe(true);
+
+    const alac = buildAudioTelemetry({
+      type: 'Apple Lossless',
+      sampleRate: 44100,
+      sampleSize: 16,
+      duration: 210,
+    });
+    expect(alac.codec).toBe('ALAC');
+    expect(alac.isLossless).toBe(true);
+    expect(alac.isHiRes).toBe(false);
+
+    const opus = buildAudioTelemetry({
+      type: 'Ogg Opus',
+      sampleRate: 48000,
+      bitrate: '160kbps',
+      duration: 180,
+    });
+    expect(opus.codec).toBe('OPUS');
+    expect(opus.isLossless).toBe(false);
   });
 });

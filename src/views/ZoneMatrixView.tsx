@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bookmark,
   Crown,
@@ -12,7 +12,103 @@ import {
   VolumeX,
 } from 'lucide-react';
 import type { Player, SyncGroup } from '@/lms/types';
-import { useLms } from '@/state';
+import { useCoalescedVolumeCommit, useLms } from '@/state';
+
+interface ZoneVolumeFaderProps {
+  zone: Player;
+  onSetVolume: (vol: number, id: string) => Promise<void>;
+  onSetMute: (muted: boolean | 'toggle', id: string) => Promise<void>;
+  compact?: boolean;
+}
+
+/**
+ * Per-zone fader with 85ms trailing-edge coalesced throttle + global pointerup flush
+ * so dragging a zone slider never floods LMS with 200+ POST requests.
+ */
+const ZoneVolumeFader: React.FC<ZoneVolumeFaderProps> = ({
+  zone,
+  onSetVolume,
+  onSetMute,
+  compact = false,
+}) => {
+  const [draggingVol, setDraggingVol] = useState<number | null>(null);
+  const throttle = useCoalescedVolumeCommit<number>((vol) => onSetVolume(vol, zone.id));
+
+  const release = useCallback(() => {
+    throttle.flush();
+    setDraggingVol(null);
+  }, [throttle]);
+
+  useEffect(() => {
+    if (draggingVol === null || typeof window === 'undefined') return;
+    const onWinRelease = () => release();
+    window.addEventListener('pointerup', onWinRelease);
+    window.addEventListener('pointercancel', onWinRelease);
+    return () => {
+      window.removeEventListener('pointerup', onWinRelease);
+      window.removeEventListener('pointercancel', onWinRelease);
+    };
+  }, [draggingVol, release]);
+
+  const effectiveVol = draggingVol ?? zone.volume;
+  const volDisplay = zone.muted && draggingVol === null ? 0 : effectiveVol;
+
+  return (
+    <div
+      className={
+        compact
+          ? 'flex min-w-[11rem] flex-1 items-center gap-2 sm:max-w-[13.5rem] sm:flex-initial'
+          : 'hifi-panel-recessed flex items-center gap-2 rounded p-2.5'
+      }
+    >
+      <button
+        type="button"
+        onClick={() => void onSetMute('toggle', zone.id)}
+        aria-pressed={zone.muted}
+        aria-label={zone.muted ? `Unmute ${zone.name}` : `Mute ${zone.name}`}
+        className={
+          zone.muted
+            ? 'hifi-btn hifi-btn-danger min-h-[2.1rem] min-w-[2.1rem] px-1.5'
+            : 'hifi-btn min-h-[2.1rem] min-w-[2.1rem] px-1.5'
+        }
+      >
+        {zone.muted ? (
+          <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />
+        ) : (
+          <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+        )}
+      </button>
+      <input
+        type="range"
+        min={0}
+        max={100}
+        step={1}
+        value={volDisplay}
+        aria-label={`${zone.name} volume`}
+        aria-valuetext={
+          zone.muted && draggingVol === null ? 'Muted' : `${effectiveVol} percent`
+        }
+        onChange={(e) => {
+          const next = Math.max(0, Math.min(100, Math.round(Number(e.target.value))));
+          setDraggingVol(next);
+          throttle.schedule(next);
+        }}
+        onPointerUp={release}
+        onPointerCancel={release}
+        onBlur={release}
+        className={compact ? 'hifi-fader w-full' : 'hifi-fader flex-1'}
+        style={{ '--slider-progress': `${volDisplay}%` } as React.CSSProperties}
+      />
+      <span
+        className={`hifi-mono shrink-0 text-right font-semibold text-[var(--hifi-text)] ${
+          compact ? 'w-9 text-[11px]' : 'w-10 text-xs'
+        }`}
+      >
+        {zone.muted && draggingVol === null ? 'MUTE' : `${effectiveVol}%`}
+      </span>
+    </div>
+  );
+};
 
 interface SyncGroupCardProps {
   group: SyncGroup;
@@ -45,39 +141,61 @@ const SyncGroupCard: React.FC<SyncGroupCardProps> = ({
   const baseVolumesRef = useRef<Record<string, number> | null>(null);
   const [draggingMaster, setDraggingMaster] = useState<number | null>(null);
 
+  const masterThrottle = useCoalescedVolumeCommit<{
+    baseVolumes: Record<string, number>;
+    target: number;
+  }>(({ baseVolumes, target }) => onSetGroupMasterVolume(baseVolumes, target));
+
   const memberIds = useMemo(() => group.members.map((m) => m.id), [group.members]);
-  const memberSig = memberIds.join('|');
+  const memberSig = group.members.map((m) => `${m.id}:${m.muted ? 1 : 0}`).join('|');
 
   useEffect(() => {
     baseVolumesRef.current = null;
     setDraggingMaster(null);
-  }, [memberSig]);
+    masterThrottle.cancel();
+  }, [memberSig, masterThrottle.cancel]);
 
-  const captureSnapshot = () => {
+  const captureSnapshot = useCallback(() => {
     if (!baseVolumesRef.current) {
+      // Exclude muted members if at least one member is unmuted so nudging UP never slashes or unmutes them
+      const unmuted = group.members.filter((m) => !m.muted);
+      const pool = unmuted.length > 0 ? unmuted : group.members;
       const snap: Record<string, number> = {};
-      for (const m of group.members) {
+      for (const m of pool) {
         snap[m.id] = m.volume;
       }
       baseVolumesRef.current = snap;
     }
-  };
+  }, [group.members]);
 
   const handleMasterChange = (val: number) => {
     const clamped = Math.max(0, Math.min(100, Math.round(val)));
     captureSnapshot();
     setDraggingMaster(clamped);
     if (baseVolumesRef.current) {
-      void onSetGroupMasterVolume(baseVolumesRef.current, clamped);
+      masterThrottle.schedule({ baseVolumes: baseVolumesRef.current, target: clamped });
     }
   };
 
-  const releaseMaster = () => {
+  const releaseMaster = useCallback(() => {
+    masterThrottle.flush();
     baseVolumesRef.current = null;
     setDraggingMaster(null);
-  };
+  }, [masterThrottle]);
 
-  const displayMaster = group.allMuted ? 0 : (draggingMaster ?? group.averageVolume);
+  // Global window pointerup/pointercancel so dragging off the fader always commits & resets
+  useEffect(() => {
+    if (draggingMaster === null || typeof window === 'undefined') return;
+    const onWinRelease = () => releaseMaster();
+    window.addEventListener('pointerup', onWinRelease);
+    window.addEventListener('pointercancel', onWinRelease);
+    return () => {
+      window.removeEventListener('pointerup', onWinRelease);
+      window.removeEventListener('pointercancel', onWinRelease);
+    };
+  }, [draggingMaster, releaseMaster]);
+
+  const displayMaster = group.allMuted && draggingMaster === null ? 0 : (draggingMaster ?? group.averageVolume);
 
   return (
     <article className="hifi-panel flex flex-col gap-3 rounded-md p-3.5">
@@ -99,7 +217,7 @@ const SyncGroupCard: React.FC<SyncGroupCardProps> = ({
             )}
           </div>
           <p className="mt-0.5 text-xs text-[var(--hifi-text-muted)]">
-            Proportional master attenuator preserves each zone&apos;s relative gain trim.
+            Proportional master attenuator preserves each unmuted zone&apos;s relative gain trim.
           </p>
         </div>
 
@@ -132,7 +250,9 @@ const SyncGroupCard: React.FC<SyncGroupCardProps> = ({
                 MASTER GAIN
               </label>
               <span className="hifi-mono font-semibold text-[var(--hifi-text)]">
-                {group.allMuted ? 'MUTE' : `${draggingMaster ?? group.averageVolume}%`}
+                {group.allMuted && draggingMaster === null
+                  ? 'MUTE'
+                  : `${draggingMaster ?? group.averageVolume}%`}
               </span>
             </div>
             <input
@@ -144,7 +264,7 @@ const SyncGroupCard: React.FC<SyncGroupCardProps> = ({
               value={displayMaster}
               aria-label={`Master proportional gain for ${group.leader.name} group`}
               aria-valuetext={
-                group.allMuted
+                group.allMuted && draggingMaster === null
                   ? 'Group muted'
                   : `${draggingMaster ?? group.averageVolume} percent`
               }
@@ -152,6 +272,7 @@ const SyncGroupCard: React.FC<SyncGroupCardProps> = ({
               onFocus={captureSnapshot}
               onChange={(e) => handleMasterChange(Number(e.target.value))}
               onPointerUp={releaseMaster}
+              onPointerCancel={releaseMaster}
               onBlur={releaseMaster}
               className="hifi-fader-lamp w-full"
               style={{ '--slider-progress': `${displayMaster}%` } as React.CSSProperties}
@@ -167,7 +288,6 @@ const SyncGroupCard: React.FC<SyncGroupCardProps> = ({
           const isActive =
             activePlayerId !== null &&
             member.id.toLowerCase() === activePlayerId.toLowerCase();
-          const volDisplay = member.muted ? 0 : member.volume;
 
           return (
             <li
@@ -221,47 +341,19 @@ const SyncGroupCard: React.FC<SyncGroupCardProps> = ({
 
               {/* Member Volume Fader + Actions */}
               <div className="flex flex-wrap items-center gap-2 md:justify-end">
-                <div className="flex min-w-[11rem] flex-1 items-center gap-2 sm:max-w-[13.5rem] sm:flex-initial">
-                  <button
-                    type="button"
-                    onClick={() => void onSetMute('toggle', member.id)}
-                    aria-pressed={member.muted}
-                    aria-label={member.muted ? `Unmute ${member.name}` : `Mute ${member.name}`}
-                    className={
-                      member.muted
-                        ? 'hifi-btn hifi-btn-danger min-h-[2.1rem] min-w-[2.1rem] px-1.5'
-                        : 'hifi-btn min-h-[2.1rem] min-w-[2.1rem] px-1.5'
-                    }
-                  >
-                    {member.muted ? (
-                      <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />
-                    ) : (
-                      <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    )}
-                  </button>
-                  <input
-                    type="range"
-                    min={0}
-                    max={100}
-                    step={1}
-                    value={volDisplay}
-                    aria-label={`${member.name} volume`}
-                    aria-valuetext={member.muted ? 'Muted' : `${member.volume} percent`}
-                    onChange={(e) => void onSetVolume(Number(e.target.value), member.id)}
-                    className="hifi-fader w-full"
-                    style={{ '--slider-progress': `${volDisplay}%` } as React.CSSProperties}
-                  />
-                  <span className="hifi-mono w-9 shrink-0 text-right text-[11px] font-semibold text-[var(--hifi-text)]">
-                    {member.muted ? 'MUTE' : `${member.volume}%`}
-                  </span>
-                </div>
+                <ZoneVolumeFader
+                  zone={member}
+                  onSetVolume={onSetVolume}
+                  onSetMute={onSetMute}
+                  compact
+                />
 
                 {!isLeader && (
                   <button
                     type="button"
                     onClick={() => void onSwitchLeader(memberIds, member.id)}
                     className="hifi-btn min-h-[2.1rem] px-2.5 text-[10px] font-bold tracking-wider uppercase"
-                    title="Promote this zone to group master"
+                    title="Focus this zone as active lead without interrupting synced playback"
                   >
                     <Crown className="h-3 w-3" aria-hidden="true" />
                     <span>Set Master</span>
@@ -488,7 +580,6 @@ export const ZoneMatrixView: React.FC = () => {
                   const isActive =
                     activePlayerId !== null &&
                     zone.id.toLowerCase() === activePlayerId.toLowerCase();
-                  const volDisplay = zone.muted ? 0 : zone.volume;
                   const targetLeaderId = resolveLinkTarget(zone);
                   const otherTargets = connectedPlayers.filter(
                     (p) => p.id.toLowerCase() !== zone.id.toLowerCase(),
@@ -549,41 +640,12 @@ export const ZoneMatrixView: React.FC = () => {
                         )}
                       </div>
 
-                      {/* Standalone Volume Fader */}
-                      <div className="hifi-panel-recessed flex items-center gap-2 rounded p-2.5">
-                        <button
-                          type="button"
-                          onClick={() => void setMute('toggle', zone.id)}
-                          aria-pressed={zone.muted}
-                          aria-label={zone.muted ? `Unmute ${zone.name}` : `Mute ${zone.name}`}
-                          className={
-                            zone.muted
-                              ? 'hifi-btn hifi-btn-danger min-h-[2.1rem] min-w-[2.1rem] px-1.5'
-                              : 'hifi-btn min-h-[2.1rem] min-w-[2.1rem] px-1.5'
-                          }
-                        >
-                          {zone.muted ? (
-                            <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />
-                          ) : (
-                            <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
-                          )}
-                        </button>
-                        <input
-                          type="range"
-                          min={0}
-                          max={100}
-                          step={1}
-                          value={volDisplay}
-                          aria-label={`${zone.name} volume`}
-                          aria-valuetext={zone.muted ? 'Muted' : `${zone.volume} percent`}
-                          onChange={(e) => void setVolume(Number(e.target.value), zone.id)}
-                          className="hifi-fader flex-1"
-                          style={{ '--slider-progress': `${volDisplay}%` } as React.CSSProperties}
-                        />
-                        <span className="hifi-mono w-10 shrink-0 text-right text-xs font-semibold text-[var(--hifi-text)]">
-                          {zone.muted ? 'MUTE' : `${zone.volume}%`}
-                        </span>
-                      </div>
+                      {/* Standalone Volume Fader (85ms coalesced throttle) */}
+                      <ZoneVolumeFader
+                        zone={zone}
+                        onSetVolume={setVolume}
+                        onSetMute={setMute}
+                      />
 
                       {/* Link Zone Control (Preserving Leader Queue) */}
                       {otherTargets.length > 0 && zone.connected && (

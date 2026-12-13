@@ -4,6 +4,7 @@ import type {
   HiFiPreferences,
   LampColor,
   RoomPreset,
+  VuSensitivity,
 } from '../lms/types';
 
 export const PREFERENCES_STORAGE_KEY = 'lms-hifi-skin.preferences.v1';
@@ -15,6 +16,8 @@ export const DEFAULT_PREFERENCES: HiFiPreferences = {
   deckMechanism: 'vinyl',
   motionEffects: true,
   warmupSequence: true,
+  relayAcoustics: false,
+  vuSensitivity: 'auto',
   screensaverEnabled: true,
   screensaverTimeoutSec: 60,
   roomPresets: [],
@@ -52,6 +55,10 @@ function isLampColor(value: unknown): value is LampColor {
 
 function isDeckMechanism(value: unknown): value is DeckMechanism {
   return value === 'vinyl' || value === 'reel';
+}
+
+function isVuSensitivity(value: unknown): value is VuSensitivity {
+  return value === 'auto' || value === 'x1' || value === 'x01';
 }
 
 function sanitizeRoomPreset(raw: unknown): RoomPreset | null {
@@ -129,6 +136,13 @@ export function normalizePreferences(raw: unknown): HiFiPreferences {
       typeof obj.warmupSequence === 'boolean'
         ? obj.warmupSequence
         : DEFAULT_PREFERENCES.warmupSequence,
+    relayAcoustics:
+      typeof obj.relayAcoustics === 'boolean'
+        ? obj.relayAcoustics
+        : DEFAULT_PREFERENCES.relayAcoustics,
+    vuSensitivity: isVuSensitivity(obj.vuSensitivity)
+      ? obj.vuSensitivity
+      : DEFAULT_PREFERENCES.vuSensitivity,
     screensaverEnabled:
       typeof obj.screensaverEnabled === 'boolean'
         ? obj.screensaverEnabled

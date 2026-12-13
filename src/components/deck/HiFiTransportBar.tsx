@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Pause,
   Play,
@@ -12,7 +12,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { AlbumSleeve, TuningDialSeekBar } from '@/components/hifi';
-import { useLms } from '@/state';
+import { useCoalescedVolumeCommit, useLms } from '@/state';
 
 export interface HiFiTransportBarProps {
   onScrubChange?: (isScrubbing: boolean, previewSeconds: number) => void;
@@ -21,7 +21,6 @@ export interface HiFiTransportBarProps {
 export const HiFiTransportBar: React.FC<HiFiTransportBarProps> = ({ onScrubChange }) => {
   const {
     status,
-    elapsedTime,
     activePlayer,
     activeGroup,
     preferences,
@@ -43,18 +42,27 @@ export const HiFiTransportBar: React.FC<HiFiTransportBarProps> = ({ onScrubChang
 
   const isGroup = Boolean(activeGroup && activeGroup.isGroup);
   const memberSignature = activeGroup
-    ? activeGroup.members.map((m) => m.id).join('|')
+    ? activeGroup.members.map((m) => `${m.id}:${m.muted ? 1 : 0}`).join('|')
     : '';
 
-  // Proportional group master attenuator state
+  // Proportional group master attenuator state + 85ms trailing-edge coalesced throttle
   const baseVolumesRef = useRef<Record<string, number> | null>(null);
   const [draggingGroupVol, setDraggingGroupVol] = useState<number | null>(null);
   const [draggingSoloVol, setDraggingSoloVol] = useState<number | null>(null);
+  const isDragging = draggingGroupVol !== null || draggingSoloVol !== null;
+
+  const groupThrottle = useCoalescedVolumeCommit<{
+    baseVolumes: Record<string, number>;
+    target: number;
+  }>(({ baseVolumes, target }) => setGroupMasterVolume(baseVolumes, target));
+
+  const soloThrottle = useCoalescedVolumeCommit<number>((target) => setVolume(target));
 
   useEffect(() => {
     baseVolumesRef.current = null;
     setDraggingGroupVol(null);
-  }, [memberSignature]);
+    groupThrottle.cancel();
+  }, [memberSignature, groupThrottle.cancel]);
 
   const effectiveVolume = isGroup
     ? (draggingGroupVol ?? activeGroup?.averageVolume ?? 0)
@@ -64,16 +72,19 @@ export const HiFiTransportBar: React.FC<HiFiTransportBarProps> = ({ onScrubChang
     ? Boolean(activeGroup?.allMuted)
     : Boolean(status?.muted ?? activePlayer?.muted);
 
-  const captureGroupSnapshot = () => {
+  const captureGroupSnapshot = useCallback(() => {
     if (!activeGroup || !activeGroup.isGroup) return;
     if (!baseVolumesRef.current) {
+      // Exclude muted members when at least one member is unmuted so nudging UP never slashes or unmutes them
+      const unmuted = activeGroup.members.filter((m) => !m.muted);
+      const pool = unmuted.length > 0 ? unmuted : activeGroup.members;
       const snap: Record<string, number> = {};
-      for (const m of activeGroup.members) {
+      for (const m of pool) {
         snap[m.id] = m.volume;
       }
       baseVolumesRef.current = snap;
     }
-  };
+  }, [activeGroup]);
 
   const handleVolumeChange = (nextVal: number) => {
     const clamped = Math.max(0, Math.min(100, Math.round(nextVal)));
@@ -81,19 +92,33 @@ export const HiFiTransportBar: React.FC<HiFiTransportBarProps> = ({ onScrubChang
       captureGroupSnapshot();
       setDraggingGroupVol(clamped);
       if (baseVolumesRef.current) {
-        void setGroupMasterVolume(baseVolumesRef.current, clamped);
+        groupThrottle.schedule({ baseVolumes: baseVolumesRef.current, target: clamped });
       }
     } else {
       setDraggingSoloVol(clamped);
-      void setVolume(clamped);
+      soloThrottle.schedule(clamped);
     }
   };
 
-  const handleVolumeRelease = () => {
+  const handleVolumeRelease = useCallback(() => {
+    groupThrottle.flush();
+    soloThrottle.flush();
     baseVolumesRef.current = null;
     setDraggingGroupVol(null);
     setDraggingSoloVol(null);
-  };
+  }, [groupThrottle, soloThrottle]);
+
+  // Global window pointerup/pointercancel so dragging off the fader still flushes & resets cleanly
+  useEffect(() => {
+    if (!isDragging || typeof window === 'undefined') return;
+    const onWindowRelease = () => handleVolumeRelease();
+    window.addEventListener('pointerup', onWindowRelease);
+    window.addEventListener('pointercancel', onWindowRelease);
+    return () => {
+      window.removeEventListener('pointerup', onWindowRelease);
+      window.removeEventListener('pointercancel', onWindowRelease);
+    };
+  }, [isDragging, handleVolumeRelease]);
 
   const handleMuteClick = () => {
     if (isGroup && activeGroup) {
@@ -114,7 +139,7 @@ export const HiFiTransportBar: React.FC<HiFiTransportBarProps> = ({ onScrubChang
   const telemetry = track?.telemetry;
 
   return (
-    <footer className="hifi-panel shrink-0 rounded-none border-x-0 border-b-0 px-3 py-2 sm:px-5 sm:py-2.5">
+    <footer className="hifi-panel hifi-safe-bottom shrink-0 rounded-none border-x-0 border-b-0 px-3 py-2 sm:px-5 sm:py-2.5">
       <div className="flex flex-col gap-2">
         {/* Top Row: Compact Now Playing + Transport Pushbuttons + Master Gain Fader */}
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
@@ -252,7 +277,7 @@ export const HiFiTransportBar: React.FC<HiFiTransportBarProps> = ({ onScrubChang
                     ? 'Unmute zone'
                     : 'Mute zone (M)'
               }
-              title={isGroup ? 'Toggle Group Mute' : 'Toggle Mute (M)'}
+              title={isGroup ? 'Toggle Group Mute (M)' : 'Toggle Mute (M)'}
               className={
                 effectiveMuted
                   ? 'hifi-btn hifi-btn-danger min-h-[2.3rem] min-w-[2.3rem] px-2'
@@ -296,6 +321,7 @@ export const HiFiTransportBar: React.FC<HiFiTransportBarProps> = ({ onScrubChang
                 onFocus={captureGroupSnapshot}
                 onChange={(e) => handleVolumeChange(Number(e.target.value))}
                 onPointerUp={handleVolumeRelease}
+                onPointerCancel={handleVolumeRelease}
                 onBlur={handleVolumeRelease}
                 className={isGroup ? 'hifi-fader-lamp w-full' : 'hifi-fader w-full'}
                 style={{ '--slider-progress': `${displayVol}%` } as React.CSSProperties}
@@ -304,9 +330,8 @@ export const HiFiTransportBar: React.FC<HiFiTransportBarProps> = ({ onScrubChang
           </div>
         </div>
 
-        {/* Bottom Row: Illuminated Receiver Tuning Dial Seek Bar */}
+        {/* Bottom Row: Illuminated Receiver Tuning Dial Seek Bar (subscribes directly to PlaybackClockContext) */}
         <TuningDialSeekBar
-          elapsedTime={elapsedTime}
           duration={duration}
           disabled={!hasPlayer || !track || duration <= 0}
           lampColor={preferences.lampColor}

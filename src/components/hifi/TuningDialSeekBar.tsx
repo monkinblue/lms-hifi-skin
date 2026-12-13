@@ -5,9 +5,11 @@ import {
   formatRemainingTime,
 } from '../../lms/seekInterpolation';
 import type { LampColor } from '../../lms/types';
+import { usePlaybackClock } from '../../state/PlaybackClockContext';
 
 export interface TuningDialSeekBarProps {
-  elapsedTime: number;
+  /** Optional explicit elapsed time; when omitted, subscribes directly to PlaybackClockContext. */
+  elapsedTime?: number;
   duration: number;
   disabled?: boolean;
   lampColor: LampColor;
@@ -15,6 +17,8 @@ export interface TuningDialSeekBarProps {
   onScrubChange?: (isScrubbing: boolean, previewSeconds: number) => void;
   className?: string;
 }
+
+const KEYBOARD_SEEK_DEBOUNCE_MS = 220;
 
 const DIAL_GRADUATIONS = Array.from({ length: 41 }, (_, idx) => ({
   idx,
@@ -26,7 +30,7 @@ const DIAL_GRADUATIONS = Array.from({ length: 41 }, (_, idx) => ({
 const SCALE_NUMERALS = ['00', '20', '40', '60', '80', '100'];
 
 export const TuningDialSeekBar: React.FC<TuningDialSeekBarProps> = ({
-  elapsedTime,
+  elapsedTime: elapsedProp,
   duration,
   disabled = false,
   lampColor,
@@ -34,6 +38,9 @@ export const TuningDialSeekBar: React.FC<TuningDialSeekBarProps> = ({
   onScrubChange,
   className = '',
 }) => {
+  const { elapsedTime: clockElapsed } = usePlaybackClock();
+  const elapsedTime = elapsedProp !== undefined ? elapsedProp : clockElapsed;
+
   const safeDuration = Number.isFinite(duration) && duration > 0 ? duration : 0;
   const isStandby = disabled && safeDuration <= 0;
   const isLive = !disabled && safeDuration <= 0;
@@ -41,24 +48,93 @@ export const TuningDialSeekBar: React.FC<TuningDialSeekBarProps> = ({
 
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [scrubValue, setScrubValue] = useState(0);
+  const [keyboardPending, setKeyboardPending] = useState(false);
 
   const isScrubbingRef = useRef(false);
   const scrubDirtyRef = useRef(false);
   const scrubValueRef = useRef(0);
+  const kbTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const kbPendingValRef = useRef<number | null>(null);
+
+  const onSeekCommitRef = useRef(onSeekCommit);
+  onSeekCommitRef.current = onSeekCommit;
+  const onScrubChangeRef = useRef(onScrubChange);
+  onScrubChangeRef.current = onScrubChange;
+
+  const flushKeyboardSeek = useCallback(() => {
+    if (kbTimerRef.current !== null) {
+      clearTimeout(kbTimerRef.current);
+      kbTimerRef.current = null;
+    }
+    if (kbPendingValRef.current !== null) {
+      const target = kbPendingValRef.current;
+      kbPendingValRef.current = null;
+      setKeyboardPending(false);
+      onScrubChangeRef.current?.(false, target);
+      onSeekCommitRef.current(target);
+    }
+  }, []);
+
+  // Cleanup debounce timer on unmount
+  useEffect(() => {
+    return () => {
+      if (kbTimerRef.current !== null) {
+        clearTimeout(kbTimerRef.current);
+        kbTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // If track becomes disabled or switches to live stream while scrubbing, abort scrub cleanly
   useEffect(() => {
-    if (!isInteractive && isScrubbingRef.current) {
-      isScrubbingRef.current = false;
-      scrubDirtyRef.current = false;
-      setIsScrubbing(false);
-      onScrubChange?.(false, elapsedTime);
+    if (!isInteractive) {
+      if (isScrubbingRef.current) {
+        isScrubbingRef.current = false;
+        scrubDirtyRef.current = false;
+        setIsScrubbing(false);
+        onScrubChangeRef.current?.(false, elapsedTime);
+      }
+      if (kbTimerRef.current !== null) {
+        clearTimeout(kbTimerRef.current);
+        kbTimerRef.current = null;
+        kbPendingValRef.current = null;
+        setKeyboardPending(false);
+      }
     }
-  }, [isInteractive, elapsedTime, onScrubChange]);
+  }, [isInteractive, elapsedTime]);
 
-  const displayElapsed = isScrubbing
-    ? scrubValue
-    : Math.max(0, Number.isFinite(elapsedTime) ? elapsedTime : 0);
+  const commitScrub = useCallback(() => {
+    if (!isScrubbingRef.current) {
+      flushKeyboardSeek();
+      return;
+    }
+    const wasDirty = scrubDirtyRef.current;
+    isScrubbingRef.current = false;
+    scrubDirtyRef.current = false;
+    setIsScrubbing(false);
+    const target = Math.min(safeDuration, Math.max(0, scrubValueRef.current));
+    onScrubChangeRef.current?.(false, target);
+    if (wasDirty) {
+      onSeekCommitRef.current(target);
+    }
+  }, [safeDuration, flushKeyboardSeek]);
+
+  // Global window pointerup/pointercancel listener while scrubbing so releasing outside the slider commits cleanly
+  useEffect(() => {
+    if (!isScrubbing || typeof window === 'undefined') return;
+    const onWindowRelease = () => commitScrub();
+    window.addEventListener('pointerup', onWindowRelease);
+    window.addEventListener('pointercancel', onWindowRelease);
+    return () => {
+      window.removeEventListener('pointerup', onWindowRelease);
+      window.removeEventListener('pointercancel', onWindowRelease);
+    };
+  }, [isScrubbing, commitScrub]);
+
+  const displayElapsed =
+    isScrubbing || keyboardPending
+      ? scrubValue
+      : Math.max(0, Number.isFinite(elapsedTime) ? elapsedTime : 0);
 
   const progressPct = isStandby
     ? 0
@@ -88,27 +164,20 @@ export const TuningDialSeekBar: React.FC<TuningDialSeekBarProps> = ({
 
   const handlePointerStart = useCallback(() => {
     if (!isInteractive) return;
+    if (kbTimerRef.current !== null) {
+      clearTimeout(kbTimerRef.current);
+      kbTimerRef.current = null;
+      kbPendingValRef.current = null;
+      setKeyboardPending(false);
+    }
     isScrubbingRef.current = true;
     scrubDirtyRef.current = false;
     const clamped = Math.min(safeDuration, Math.max(0, elapsedTime));
     scrubValueRef.current = clamped;
     setScrubValue(clamped);
     setIsScrubbing(true);
-    onScrubChange?.(true, clamped);
-  }, [isInteractive, safeDuration, elapsedTime, onScrubChange]);
-
-  const commitScrub = useCallback(() => {
-    if (!isScrubbingRef.current) return;
-    const wasDirty = scrubDirtyRef.current;
-    isScrubbingRef.current = false;
-    scrubDirtyRef.current = false;
-    setIsScrubbing(false);
-    const target = Math.min(safeDuration, Math.max(0, scrubValueRef.current));
-    onScrubChange?.(false, target);
-    if (wasDirty) {
-      onSeekCommit(target);
-    }
-  }, [safeDuration, onScrubChange, onSeekCommit]);
+    onScrubChangeRef.current?.(true, clamped);
+  }, [isInteractive, safeDuration, elapsedTime]);
 
   const handleChange = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -118,14 +187,28 @@ export const TuningDialSeekBar: React.FC<TuningDialSeekBarProps> = ({
       setScrubValue(nextVal);
       if (isScrubbingRef.current) {
         scrubDirtyRef.current = true;
-        onScrubChange?.(true, nextVal);
+        onScrubChangeRef.current?.(true, nextVal);
       } else {
-        // Keyboard arrow / Home / End / assistive technology step commits immediately
-        onScrubChange?.(false, nextVal);
-        onSeekCommit(nextVal);
+        // Keyboard arrow / Home / End / assistive technology step: 220ms debounce so holding arrows never floods LMS
+        kbPendingValRef.current = nextVal;
+        setKeyboardPending(true);
+        onScrubChangeRef.current?.(true, nextVal);
+        if (kbTimerRef.current !== null) {
+          clearTimeout(kbTimerRef.current);
+        }
+        kbTimerRef.current = setTimeout(() => {
+          kbTimerRef.current = null;
+          const target = kbPendingValRef.current;
+          kbPendingValRef.current = null;
+          setKeyboardPending(false);
+          if (target !== null) {
+            onScrubChangeRef.current?.(false, target);
+            onSeekCommitRef.current(target);
+          }
+        }, KEYBOARD_SEEK_DEBOUNCE_MS);
       }
     },
-    [isInteractive, safeDuration, onScrubChange, onSeekCommit],
+    [isInteractive, safeDuration],
   );
 
   const lampAccent = lampColor === 'amber' ? '#FFA834' : '#38C6FF';
@@ -186,7 +269,6 @@ export const TuningDialSeekBar: React.FC<TuningDialSeekBarProps> = ({
             boxShadow: `inset 0 2px 6px rgba(0, 0, 0, 0.85), 0 0 12px ${lampGlow}`,
           }}
         >
-          {/* Ambient backlit edge illumination */}
           <div
             className="absolute inset-0 opacity-25"
             style={{
@@ -194,7 +276,6 @@ export const TuningDialSeekBar: React.FC<TuningDialSeekBarProps> = ({
             }}
           />
 
-          {/* Illuminated horizontal tuning track filament */}
           <div
             className="absolute top-1/2 left-0 h-[3px] -translate-y-1/2 rounded-r-full transition-[width] duration-75"
             style={{
@@ -204,7 +285,6 @@ export const TuningDialSeekBar: React.FC<TuningDialSeekBarProps> = ({
             }}
           />
 
-          {/* Etched scale graduation ticks */}
           {DIAL_GRADUATIONS.map((tick) => (
             <span
               key={tick.idx}
@@ -219,7 +299,6 @@ export const TuningDialSeekBar: React.FC<TuningDialSeekBarProps> = ({
             />
           ))}
 
-          {/* Glowing Incandescent Orange-Red Vertical Tuning Indicator Needle */}
           {!isLive && !isStandby && (
             <div
               className="absolute top-0 bottom-0 w-[3px] -translate-x-1/2 rounded-full"
@@ -234,7 +313,7 @@ export const TuningDialSeekBar: React.FC<TuningDialSeekBarProps> = ({
           )}
         </div>
 
-        {/* Native Accessible Range Input (>= 2.5rem block-size hit target) */}
+        {/* Native Accessible Range Input (>= 2.75rem block-size hit target) */}
         <input
           type="range"
           min={0}

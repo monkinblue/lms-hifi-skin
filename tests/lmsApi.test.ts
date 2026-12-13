@@ -89,13 +89,21 @@ describe('LiveLmsApi — Queue Windowing, Sync, Album Context, Rescan & XMLBrows
     expect(status.sleepRemainingSec).toBe(1200);
     expect(status.queueWindowStart).toBe(130);
     expect(status.currentTrack?.title).toBe('So What');
-    expect(status.currentTrack?.artworkUrl).toBe('/music/cov999/cover_500x500_o');
+    expect(status.currentTrack?.artworkUrl).toBe('/music/cov999/cover_600x600_o');
+    expect(status.queue[0]?.artworkUrl).toBe('/music/cov999/cover_300x300_o');
     expect(status.currentTrack?.telemetry.codec).toBe('FLAC');
     expect(status.currentTrack?.telemetry.isHiRes).toBe(true);
     expect(status.syncedWith).toEqual(['02:19:74:00:00:02']);
+
+    // Second poll reuses cached window start (130), eliminating the redundant 200-track fetch
+    calls.length = 0;
+    const secondStatus = await api.getPlayerStatus('02:19:74:00:00:01', 100);
+    expect(calls).toHaveLength(1);
+    expect(calls[0][1].slice(0, 3)).toEqual(['status', 130, 100]);
+    expect(secondStatus.currentTrack?.title).toBe('So What');
   });
 
-  it('sends exact LMS JSON-RPC commands for sync, unsync, album Track N, queue ops, sleep, favorites & rescan', async () => {
+  it('sends atomic play_index for albums/playlists and exact RPC commands for sync, queue, favorites & rescan', async () => {
     const { api, calls } = createMockApi(() => ({}));
     const p1 = '02:19:74:00:00:01';
     const p2 = '02:19:74:00:00:02';
@@ -104,7 +112,10 @@ describe('LiveLmsApi — Queue Windowing, Sync, Album Context, Rescan & XMLBrows
     await api.unsyncPlayer(p2);
     await api.playAlbumFromTrack(p1, 'alb-42', 3);
     await api.playAlbumFromTrack(p1, 'alb-42', 0);
+    await api.playPlaylistFromTrack(p1, 'pl-9', 2);
     await api.playFavorite(p1, 'fav-1', 'load');
+    await api.addFavorite('file:///music/so-what.flac', 'So What', { type: 'audio' });
+    await api.deleteFavorite('fav-99');
     await api.moveQueueItem(p1, 5, 1);
     await api.removeQueueIndex(p1, 2);
     await api.clearQueue(p1);
@@ -115,10 +126,12 @@ describe('LiveLmsApi — Queue Windowing, Sync, Album Context, Rescan & XMLBrows
     expect(calls).toEqual([
       [p1, ['sync', p2]],
       [p2, ['sync', '-']],
-      [p1, ['playlistcontrol', 'cmd:load', 'album_id:alb-42']],
-      [p1, ['playlist', 'index', 3]],
-      [p1, ['playlistcontrol', 'cmd:load', 'album_id:alb-42']],
+      [p1, ['playlistcontrol', 'cmd:load', 'album_id:alb-42', 'play_index:3']],
+      [p1, ['playlistcontrol', 'cmd:load', 'album_id:alb-42', 'play_index:0']],
+      [p1, ['playlistcontrol', 'cmd:load', 'playlist_id:pl-9', 'play_index:2']],
       [p1, ['favorites', 'playlist', 'play', 'item_id:fav-1']],
+      ['', ['favorites', 'add', 'url:file:///music/so-what.flac', 'title:So What', 'type:audio']],
+      ['', ['favorites', 'delete', 'item_id:fav-99']],
       [p1, ['playlist', 'move', 5, 1]],
       [p1, ['playlist', 'delete', 2]],
       [p1, ['playlist', 'clear']],
@@ -126,6 +139,75 @@ describe('LiveLmsApi — Queue Windowing, Sync, Album Context, Rescan & XMLBrows
       ['', ['rescan']],
       ['', ['wipecache']],
     ]);
+  });
+
+  it('merges remoteMeta preserving mergedDuration and preferring remoteMeta.title over combined ICY current_title', async () => {
+    const { api } = createMockApi((_playerId, cmd) => {
+      if (cmd[0] === 'status') {
+        return {
+          power: 1,
+          mode: 'play',
+          remote: 1,
+          time: 44,
+          duration: 215,
+          playlist_tracks: 1,
+          playlist_cur_index: 0,
+          current_title: 'Miles Davis - So What (Combined ICY)',
+          remoteMeta: {
+            title: 'So What',
+            artist: 'Miles Davis',
+            album: 'Kind of Blue',
+            duration: 215,
+            type: 'flc',
+            samplerate: '96000',
+            samplesize: '24',
+            artwork_url: 'imageproxy/http%3A%2F%2Fimg.test%2Frp.jpg/image.png',
+          },
+          playlist_loop: [
+            {
+              'playlist index': 0,
+              id: 'stream-1',
+              title: 'Radio Paradise FLAC',
+              duration: 0,
+              remote: 1,
+            },
+          ],
+        };
+      }
+      return {};
+    });
+
+    const status = await api.getPlayerStatus('02:19:74:00:00:01');
+    expect(status.currentTrack?.title).toBe('So What');
+    expect(status.currentTrack?.artist).toBe('Miles Davis');
+    expect(status.currentTrack?.duration).toBe(215);
+    expect(status.currentTrack?.telemetry.codec).toBe('FLAC');
+    expect(status.currentTrack?.telemetry.isHiRes).toBe(true);
+  });
+
+  it('caches libraryname once per connection across repeated getServerStatus polls', async () => {
+    const { api, calls } = createMockApi((_playerId, cmd) => {
+      if (cmd[0] === 'serverstatus') {
+        return { version: '9.0.2', players_loop: [] };
+      }
+      if (cmd[0] === 'pref' && cmd[1] === 'libraryname') {
+        return { _p2: 'Studio Master Library' };
+      }
+      return {};
+    });
+
+    const first = await api.getServerStatus();
+    const second = await api.getServerStatus();
+    expect(first.serverName).toBe('Studio Master Library');
+    expect(second.serverName).toBe('Studio Master Library');
+
+    const prefCalls = calls.filter(([, c]) => c[0] === 'pref' && c[1] === 'libraryname');
+    expect(prefCalls).toHaveLength(1);
+
+    api.resetConnectionCache();
+    await api.getServerStatus();
+    const prefCallsAfterReset = calls.filter(([, c]) => c[0] === 'pref' && c[1] === 'libraryname');
+    expect(prefCallsAfterReset).toHaveLength(2);
   });
 
   it('parses serverstatus players and enriches connected zones with volume and sync topology', async () => {
@@ -175,14 +257,17 @@ describe('LiveLmsApi — Queue Windowing, Sync, Album Context, Rescan & XMLBrows
     expect(srv.players[0].syncSlaves).toEqual(['02:19:74:00:00:02']);
   });
 
-  it('parses rescanprogress payload into structured step progress', () => {
+  it('parses rescanprogress payload into structured step progress with done/total counts', () => {
     const parsed = parseRescanProgress({
       rescan: 1,
       totaltime: '00:01:42',
       steps: 'discovering_files,directory,artwork',
       discovering_files: '100',
-      directory: '45',
+      directory: '45/100',
       artwork: '0',
+      progressname: 'directory',
+      progressdone: 45,
+      progresstotal: 100,
     });
 
     expect(parsed.rescanning).toBe(true);
@@ -191,7 +276,7 @@ describe('LiveLmsApi — Queue Windowing, Sync, Album Context, Rescan & XMLBrows
     expect(parsed.percent).toBe(45);
     expect(parsed.steps).toEqual([
       { name: 'discovering_files', progress: 100 },
-      { name: 'directory', progress: 45 },
+      { name: 'directory', progress: 45, done: 45, total: 100 },
       { name: 'artwork', progress: 0 },
     ]);
   });
@@ -321,5 +406,89 @@ describe('LiveLmsApi — Queue Windowing, Sync, Album Context, Rescan & XMLBrows
     expect(page.items[1].subtitle).toBe('Pandora Station');
     expect(page.items[1].isAudio).toBe(true);
     expect(page.items[1].icon).toBe('/plugins/Pyrrha/html/images/icon.png');
+  });
+
+  it('preserves Jive hasItems when both go and play exist, parses titles_loop/albums_loop, persists actionSpec pagination, and guards 0-player actions', async () => {
+    const { api, calls } = createMockApi((_playerId, cmd) => {
+      if (cmd[0] === 'spotty' && cmd[1] === 'items') {
+        return {
+          title: 'Spotty Albums',
+          count: 150,
+          offset: 0,
+          base: {
+            actions: {
+              go: { cmd: ['spotty', 'tracks'], params: { menu: 1 }, itemsParams: 'params' },
+              play: {
+                cmd: ['spotty', 'playlist', 'play'],
+                params: { menu: 1 },
+                itemsParams: 'params',
+              },
+            },
+          },
+          albums_loop: [
+            {
+              text: 'Kind of Blue\nMiles Davis',
+              textkey: 'K',
+              presetParams: { favorites_url: 'spotify:album:123' },
+              params: { album_id: 'alb-spot-1' },
+            },
+          ],
+        };
+      }
+      if (cmd[0] === 'spotty' && cmd[1] === 'tracks') {
+        return {
+          title: 'Kind of Blue',
+          count: 5,
+          offset: Number(cmd[2] ?? 0),
+          titles_loop: [
+            {
+              title: 'So What',
+              artist: 'Miles Davis',
+              type: 'audio',
+              params: { track_id: 'trk-1' },
+            },
+          ],
+        };
+      }
+      return {};
+    });
+
+    const albumsPage = await api.browseXmlBrowser('spotty', {
+      playerId: '02:19:74:00:00:01',
+    });
+    expect(albumsPage.items).toHaveLength(1);
+    const albumItem = albumsPage.items[0];
+    // Jive album item has BOTH go (browsable) and play/favorites_url (playable)
+    expect(albumItem.hasItems).toBe(true);
+    expect(albumItem.isAudio).toBe(true);
+    // textkey MUST NOT suppress subtitle!
+    expect(albumItem.subtitle).toBe('Miles Davis');
+
+    // Execute 'go' and verify returned page persists actionSpec & itemParams for Load More
+    const tracksRes = await api.executeXmlBrowserAction('02:19:74:00:00:01', albumItem, 'go');
+    expect(tracksRes && 'items' in tracksRes).toBe(true);
+    const tracksPage = tracksRes as Exclude<typeof tracksRes, void>;
+    expect(tracksPage.items).toHaveLength(1);
+    expect(tracksPage.items[0].name).toBe('So What');
+    expect(tracksPage.actionSpec?.cmd).toEqual(['spotty', 'tracks']);
+    expect(tracksPage.itemParams).toEqual({ album_id: 'alb-spot-1' });
+
+    // Paginating via persisted actionSpec replays ['spotty', 'tracks', 50, 50, ...]
+    calls.length = 0;
+    await api.browseXmlBrowser('spotty', {
+      playerId: '02:19:74:00:00:01',
+      start: 50,
+      limit: 50,
+      actionSpec: tracksPage.actionSpec,
+      itemParams: tracksPage.itemParams,
+      commonParams: tracksPage.commonParams,
+    });
+    expect(calls[0][1].slice(0, 4)).toEqual(['spotty', 'tracks', 50, 50]);
+    expect(calls[0][1]).toContain('album_id:alb-spot-1');
+
+    // 0-player guard on playback action must throw cleanly instead of sending ''
+    await expect(api.executeXmlBrowserAction('', albumItem, 'play')).rejects.toThrow(
+      /No active LMS player/i,
+    );
   });
 });

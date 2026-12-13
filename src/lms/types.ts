@@ -15,6 +15,7 @@ export type ConnectionStatus =
   | 'connected'
   | 'disconnected'
   | 'error'
+  | 'auth_error'
   | 'demo';
 
 export type XmlBrowserActionKind = 'go' | 'play' | 'add' | 'insert';
@@ -201,6 +202,9 @@ export interface XmlBrowserPage {
   total: number;
   offset: number;
   baseActions?: XmlBrowserActions;
+  actionSpec?: XmlBrowserActionSpec;
+  itemParams?: Record<string, string | number>;
+  commonParams?: Record<string, string | number>;
 }
 
 export interface SearchResults {
@@ -317,6 +321,7 @@ export interface CliHistoryEntry {
 export type ChassisFinish = 'silverface' | 'blackglass';
 export type LampColor = 'blue' | 'amber';
 export type DeckMechanism = 'vinyl' | 'reel';
+export type VuSensitivity = 'auto' | 'x1' | 'x01';
 
 export interface HiFiPreferences {
   finish: ChassisFinish;           // default 'silverface'
@@ -325,6 +330,8 @@ export interface HiFiPreferences {
   deckMechanism: DeckMechanism;    // default 'vinyl' ('reel' = brushed aluminum open-reel)
   motionEffects: boolean;          // default true (VU needle animation, spinning platter/reels, glass sheen)
   warmupSequence: boolean;         // default true (short skippable relay click & lamp warm-up)
+  relayAcoustics: boolean;         // default false (opt-in Web Audio protection relay & latch detent clicks)
+  vuSensitivity: VuSensitivity;    // default 'auto' ('auto' | 'x1' | 'x01' night sensitivity)
   screensaverEnabled: boolean;     // default true
   screensaverTimeoutSec: number;   // default 60
   roomPresets: RoomPreset[];

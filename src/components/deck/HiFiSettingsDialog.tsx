@@ -9,11 +9,14 @@ import {
   SlidersHorizontal,
   Sparkles,
   Sun,
+  Volume2,
   X,
   Zap,
 } from 'lucide-react';
-import type { ChassisFinish, DeckMechanism, LampColor } from '@/lms/types';
+import { playLatchDetentClick, unlockHiFiAudio } from '@/lms/hifiAudio';
+import type { ChassisFinish, DeckMechanism, LampColor, VuSensitivity } from '@/lms/types';
 import { useLms } from '@/state';
+import { SkinSwitcher } from './SkinSwitcher';
 
 export interface HiFiSettingsDialogProps {
   open: boolean;
@@ -29,9 +32,16 @@ const SCREENSAVER_TIMEOUTS: Array<{ label: string; sec: number | null }> = [
   { label: 'OFF', sec: null },
 ];
 
+const VU_SENSITIVITIES: Array<{ id: VuSensitivity; label: string; desc: string }> = [
+  { id: 'x01', label: '×0.1 NIGHT', desc: 'High sensitivity (+10dB)' },
+  { id: 'x1', label: '×1 DIRECT', desc: 'Calibrated 200W scale' },
+  { id: 'auto', label: 'AUTO', desc: 'Adaptive musical sweep' },
+];
+
 /**
  * Strictly native `<dialog>` for Silverface SF-79 faceplate finish, lamp illumination,
- * walnut cabinet, mechanical deck, motion/warmup, screensaver, and server source controls.
+ * walnut cabinet, mechanical deck, relay acoustics, VU sensitivity, screensaver,
+ * installed-skin quick-switcher, and server source controls.
  */
 export const HiFiSettingsDialog: React.FC<HiFiSettingsDialogProps> = ({
   open,
@@ -85,6 +95,16 @@ export const HiFiSettingsDialog: React.FC<HiFiSettingsDialogProps> = ({
   const setLamp = (lampColor: LampColor) => updatePreferences({ lampColor });
   const setMechanism = (deckMechanism: DeckMechanism) => updatePreferences({ deckMechanism });
 
+  const toggleRelayAcoustics = () => {
+    const next = !preferences.relayAcoustics;
+    if (next) {
+      // Synchronous inside click gesture for iOS Safari Web Audio unlock
+      unlockHiFiAudio();
+      playLatchDetentClick();
+    }
+    updatePreferences({ relayAcoustics: next });
+  };
+
   return (
     <dialog
       ref={dialogRef}
@@ -109,7 +129,7 @@ export const HiFiSettingsDialog: React.FC<HiFiSettingsDialogProps> = ({
                 FACEPLATE &amp; SYSTEM PREFERENCES
               </h1>
               <p className="hifi-mono text-[10px] tracking-wider text-[var(--hifi-text-muted)] uppercase">
-                SILVERFACE SF-79 // CHASSIS, ILLUMINATION &amp; DECK CONFIG
+                SILVERFACE SF-79 v1.1 // CHASSIS, ILLUMINATION &amp; DECK CONFIG
               </p>
             </div>
           </div>
@@ -228,12 +248,12 @@ export const HiFiSettingsDialog: React.FC<HiFiSettingsDialogProps> = ({
             </div>
           </section>
 
-          {/* Mechanical Deck + Cabinet + Motion Grid */}
+          {/* Mechanical Deck + Cabinet + Motion + VU Sensitivity */}
           <section className="hifi-panel-recessed rounded-md p-3.5">
             <div className="mb-2.5 flex items-center gap-2">
               <Disc3 className="h-4 w-4 text-[var(--hifi-text-muted)]" aria-hidden="true" />
               <h2 className="hifi-engraved text-xs font-bold tracking-[0.12em] text-[var(--hifi-text)] uppercase">
-                Mechanical Deck &amp; Hardware Frame
+                Mechanical Deck, VU Range &amp; Hardware Frame
               </h2>
             </div>
 
@@ -245,7 +265,7 @@ export const HiFiSettingsDialog: React.FC<HiFiSettingsDialogProps> = ({
                 className="hifi-btn hifi-btn-latch min-h-[2.6rem] justify-between px-3 text-xs font-semibold tracking-wider uppercase"
               >
                 <span>Vinyl Turntable</span>
-                <span className="hifi-mono text-[10px] opacity-75">33⅓ RPM</span>
+                <span className="hifi-mono text-[10px] opacity-75">33⅓ / 45 RPM</span>
               </button>
               <button
                 type="button"
@@ -254,8 +274,25 @@ export const HiFiSettingsDialog: React.FC<HiFiSettingsDialogProps> = ({
                 className="hifi-btn hifi-btn-latch min-h-[2.6rem] justify-between px-3 text-xs font-semibold tracking-wider uppercase"
               >
                 <span>Open-Reel Aluminum</span>
-                <span className="hifi-mono text-[10px] opacity-75">NAB 10.5&quot;</span>
+                <span className="hifi-mono text-[10px] opacity-75">7½ / 15 IPS</span>
               </button>
+            </div>
+
+            <div className="mt-2.5 grid grid-cols-3 gap-1.5">
+              {VU_SENSITIVITIES.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  aria-pressed={preferences.vuSensitivity === opt.id}
+                  onClick={() => updatePreferences({ vuSensitivity: opt.id })}
+                  className="hifi-btn hifi-btn-latch min-h-[2.7rem] flex-col items-start gap-0.5 px-2.5 py-1.5 text-left whitespace-normal"
+                >
+                  <span className="hifi-mono text-[11px] font-bold">{opt.label}</span>
+                  <span className="font-sans text-[10px] leading-tight font-normal tracking-normal normal-case opacity-80">
+                    {opt.desc}
+                  </span>
+                </button>
+              ))}
             </div>
 
             <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -290,8 +327,8 @@ export const HiFiSettingsDialog: React.FC<HiFiSettingsDialogProps> = ({
             </div>
           </section>
 
-          {/* Power-On Relay Warmup */}
-          <section className="hifi-panel-recessed rounded-md p-3.5">
+          {/* Power-On Relay Warmup & Opt-In Mechanical Relay Acoustics */}
+          <section className="hifi-panel-recessed flex flex-col gap-3 rounded-md p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Zap className="h-4 w-4 text-[var(--hifi-text-muted)]" aria-hidden="true" />
@@ -300,7 +337,7 @@ export const HiFiSettingsDialog: React.FC<HiFiSettingsDialogProps> = ({
                     Power-On Relay Warmup
                   </h2>
                   <p className="text-[11px] text-[var(--hifi-text-muted)]">
-                    Brief skippable lamp &amp; speaker protection relay click on startup
+                    Brief skippable lamp &amp; speaker protection relay startup sequence
                   </p>
                 </div>
               </div>
@@ -318,6 +355,9 @@ export const HiFiSettingsDialog: React.FC<HiFiSettingsDialogProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    if (preferences.relayAcoustics) {
+                      unlockHiFiAudio();
+                    }
                     dialogRef.current?.close('dismiss');
                     onReplayWarmup();
                   }}
@@ -327,6 +367,28 @@ export const HiFiSettingsDialog: React.FC<HiFiSettingsDialogProps> = ({
                   <span>Replay Warmup</span>
                 </button>
               </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--hifi-border)] pt-2.5">
+              <div className="flex items-center gap-2">
+                <Volume2 className="h-4 w-4 text-[var(--hifi-text-muted)]" aria-hidden="true" />
+                <div>
+                  <h3 className="hifi-engraved text-xs font-bold tracking-[0.12em] text-[var(--hifi-text)] uppercase">
+                    Mechanical Relay Acoustics (Opt-In)
+                  </h3>
+                  <p className="text-[11px] text-[var(--hifi-text-muted)]">
+                    Zero-asset Web Audio relay double-clack on warmup &amp; tactile latch clicks
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-pressed={preferences.relayAcoustics}
+                onClick={toggleRelayAcoustics}
+                className="hifi-btn hifi-btn-latch min-h-[2.2rem] px-3 text-xs font-semibold tracking-wider uppercase"
+              >
+                {preferences.relayAcoustics ? 'ON' : 'OFF'}
+              </button>
             </div>
           </section>
 
@@ -401,6 +463,9 @@ export const HiFiSettingsDialog: React.FC<HiFiSettingsDialogProps> = ({
               })}
             </div>
           </section>
+
+          {/* Installed-Skin Quick-Switcher */}
+          <SkinSwitcher />
 
           {/* Server Source */}
           <section className="hifi-panel-recessed rounded-md p-3.5">

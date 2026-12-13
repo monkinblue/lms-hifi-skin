@@ -4,7 +4,7 @@
   <name>PLUGIN_HIFISKIN</name>
   <description>PLUGIN_HIFISKIN_DESC</description>
   <module>Plugins::HiFiSkin::Plugin</module>
-  <version>1.0.0</version>
+  <version>1.1.0</version>
   <creator>monkinblue</creator>
   <homepageURL>https://github.com/monkinblue/lms-hifi-skin</homepageURL>
   <defaultState>enabled</defaultState>

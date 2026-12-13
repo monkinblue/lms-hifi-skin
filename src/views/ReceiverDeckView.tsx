@@ -8,6 +8,7 @@ import {
   Play,
   Radio,
   Speaker,
+  Star,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -15,12 +16,40 @@ import type { DeckTabId } from '@/components/deck';
 import { AlbumSleeve, TurntableDeck, VuMeterBank } from '@/components/hifi';
 import { formatDuration, formatRemainingTime } from '@/lms/seekInterpolation';
 import type { DeckMechanism } from '@/lms/types';
-import { useLms } from '@/state';
+import { useLms, usePlaybackClock } from '@/state';
 
 export interface ReceiverDeckViewProps {
   onNavigate: (tab: DeckTabId) => void;
   scrubPreview?: { active: boolean; seconds: number };
 }
+
+/** Isolated 4 Hz timecode readout leaf so ReceiverDeckView does not re-render at 4 Hz. */
+const DeckTimecode: React.FC<{
+  duration: number;
+  scrubPreview?: { active: boolean; seconds: number };
+}> = ({ duration, scrubPreview }) => {
+  const { elapsedTime } = usePlaybackClock();
+  const displayElapsed = scrubPreview?.active ? scrubPreview.seconds : elapsedTime;
+  return (
+    <span className="hifi-mono font-semibold text-[var(--hifi-text)]">
+      {formatDuration(displayElapsed)} / {duration > 0 ? formatDuration(duration) : 'LIVE'}
+    </span>
+  );
+};
+
+/** Isolated 4 Hz remaining-time badge leaf. */
+const DeckRemainingBadge: React.FC<{
+  duration: number;
+  scrubPreview?: { active: boolean; seconds: number };
+}> = ({ duration, scrubPreview }) => {
+  const { elapsedTime } = usePlaybackClock();
+  const displayElapsed = scrubPreview?.active ? scrubPreview.seconds : elapsedTime;
+  return (
+    <span className="hifi-badge hifi-mono px-2 py-0.5 text-[11px]">
+      REM {formatRemainingTime(displayElapsed, duration)}
+    </span>
+  );
+};
 
 export const ReceiverDeckView: React.FC<ReceiverDeckViewProps> = ({
   onNavigate,
@@ -28,7 +57,6 @@ export const ReceiverDeckView: React.FC<ReceiverDeckViewProps> = ({
 }) => {
   const {
     status,
-    elapsedTime,
     activePlayer,
     activeGroup,
     syncGroups,
@@ -36,17 +64,22 @@ export const ReceiverDeckView: React.FC<ReceiverDeckViewProps> = ({
     preferences,
     updatePreferences,
     selectPlayer,
+    playbackControl,
     jumpToQueueIndex,
+    favoriteUrls,
+    toggleFavorite,
+    screensaverActive,
     engageScreensaver,
   } = useLms();
 
   const track = status?.currentTrack ?? null;
   const mode = status?.mode ?? 'stop';
   const duration = status?.duration ?? track?.duration ?? 0;
-  const displayElapsed = scrubPreview?.active ? scrubPreview.seconds : elapsedTime;
   const volume = status?.volume ?? activePlayer?.volume ?? 0;
   const muted = Boolean(status?.muted ?? activePlayer?.muted);
   const telemetry = track?.telemetry;
+  const isHiRes = Boolean(telemetry?.isHiRes);
+  const isFavorited = Boolean(track?.url && favoriteUrls.has(track.url));
 
   const upNextTracks = useMemo(() => {
     if (!status || status.queue.length === 0) return [];
@@ -79,12 +112,12 @@ export const ReceiverDeckView: React.FC<ReceiverDeckViewProps> = ({
     {
       label: 'SAMPLE RATE',
       value: telemetry?.sampleRateLabel ?? '---',
-      highlight: Boolean(telemetry?.isHiRes),
+      highlight: isHiRes,
     },
     {
       label: 'BIT DEPTH',
       value: telemetry?.bitDepthLabel ?? '---',
-      highlight: Boolean(telemetry?.isHiRes),
+      highlight: isHiRes,
     },
     {
       label: 'SOURCE',
@@ -119,12 +152,21 @@ export const ReceiverDeckView: React.FC<ReceiverDeckViewProps> = ({
     },
   ];
 
+  const speedStamp =
+    preferences.deckMechanism === 'vinyl'
+      ? isHiRes
+        ? '45 RPM HI-RES QUARTZ'
+        : '33⅓ RPM QUARTZ LOCK'
+      : isHiRes
+        ? '15 IPS HI-RES MASTER'
+        : '7½ IPS NAB EQ';
+
   return (
     <div className="mx-auto flex w-full max-w-7xl flex-col gap-4">
-      {/* Recessed Backlit Dual Analog VU Meter Bank — NO extra bordered wrapper */}
+      {/* Recessed Backlit Dual Analog VU Meter Bank — paused while screensaver is open (zero dual 60fps loops) */}
       <VuMeterBank
         mode={mode}
-        elapsedTime={displayElapsed}
+        elapsedTime={scrubPreview?.active ? scrubPreview.seconds : undefined}
         duration={duration}
         volume={volume}
         muted={muted}
@@ -134,10 +176,13 @@ export const ReceiverDeckView: React.FC<ReceiverDeckViewProps> = ({
         codec={telemetry?.codec}
         lampColor={preferences.lampColor}
         motionEffects={preferences.motionEffects}
+        sensitivity={preferences.vuSensitivity}
+        onChangeSensitivity={(vuSensitivity) => updatePreferences({ vuSensitivity })}
+        paused={screensaverActive}
         variant="deck"
       />
 
-      {/* Center Stage: Mechanical Deck + Now Playing & Telemetry */}
+      {/* Center Stage: Interactive Mechanical Deck + Now Playing & Telemetry */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         {/* Mechanical Turntable / Open-Reel Deck */}
         <section
@@ -163,7 +208,7 @@ export const ReceiverDeckView: React.FC<ReceiverDeckViewProps> = ({
                 type="button"
                 aria-pressed={preferences.deckMechanism === 'vinyl'}
                 onClick={() => setMechanism('vinyl')}
-                className="hifi-btn hifi-btn-latch min-h-[1.85rem] px-2.5 text-[10px] font-bold tracking-wider uppercase"
+                className="hifi-btn hifi-btn-latch min-h-[2rem] px-2.5 text-[10px] font-bold tracking-wider uppercase"
               >
                 Vinyl
               </button>
@@ -171,7 +216,7 @@ export const ReceiverDeckView: React.FC<ReceiverDeckViewProps> = ({
                 type="button"
                 aria-pressed={preferences.deckMechanism === 'reel'}
                 onClick={() => setMechanism('reel')}
-                className="hifi-btn hifi-btn-latch min-h-[1.85rem] px-2.5 text-[10px] font-bold tracking-wider uppercase"
+                className="hifi-btn hifi-btn-latch min-h-[2rem] px-2.5 text-[10px] font-bold tracking-wider uppercase"
               >
                 Reel
               </button>
@@ -185,23 +230,27 @@ export const ReceiverDeckView: React.FC<ReceiverDeckViewProps> = ({
               artworkUrl={track?.artworkUrl}
               trackTitle={track?.title}
               artistName={track?.artist}
-              elapsedTime={displayElapsed}
+              elapsedTime={scrubPreview?.active ? scrubPreview.seconds : undefined}
               duration={duration}
+              isHiRes={isHiRes}
               isSeeking={Boolean(scrubPreview?.active)}
               motionEffects={preferences.motionEffects}
+              disabled={!activePlayer}
+              onTogglePlay={() => void playbackControl('toggle')}
               size="md"
               className="w-full"
             />
           </div>
 
-          <div className="flex items-center justify-between border-t border-[var(--hifi-border)] pt-2 text-[11px]">
-            <span className="hifi-mono text-[var(--hifi-text-muted)]">
-              {preferences.deckMechanism === 'vinyl' ? '33⅓ RPM QUARTZ LOCK' : '15 IPS NAB EQ'}
+          <div className="flex items-center justify-between gap-2 border-t border-[var(--hifi-border)] pt-2 text-[11px]">
+            <span
+              className={`hifi-mono ${
+                isHiRes ? 'font-semibold text-[var(--hifi-lamp-text)]' : 'text-[var(--hifi-text-muted)]'
+              }`}
+            >
+              {speedStamp}
             </span>
-            <span className="hifi-mono font-semibold text-[var(--hifi-text)]">
-              {formatDuration(displayElapsed)} /{' '}
-              {duration > 0 ? formatDuration(duration) : 'LIVE'}
-            </span>
+            <DeckTimecode duration={duration} scrubPreview={scrubPreview} />
           </div>
         </section>
 
@@ -223,15 +272,42 @@ export const ReceiverDeckView: React.FC<ReceiverDeckViewProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="hifi-engraved text-[11px] font-bold tracking-[0.16em] text-[var(--hifi-text-muted)] uppercase">
                   NOW SPINNING
-                  {status && status.playlistTracks > 0
+                  {status && status.playlistTracks > 0 && status.playlistCurIndex >= 0
                     ? ` · TRACK ${status.playlistCurIndex + 1} OF ${status.playlistTracks}`
                     : ''}
                 </span>
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {track?.url && (
+                    <button
+                      type="button"
+                      aria-pressed={isFavorited}
+                      onClick={() =>
+                        void toggleFavorite({
+                          url: track.url!,
+                          title: track.artist ? `${track.title} — ${track.artist}` : track.title,
+                          type: track.remote ? 'audio' : 'audio',
+                          icon: track.artworkUrl,
+                        })
+                      }
+                      aria-label={isFavorited ? 'Remove from Favorites' : 'Add to Favorites'}
+                      title={isFavorited ? 'Remove from LMS Favorites' : 'Save to LMS Favorites'}
+                      className={
+                        isFavorited
+                          ? 'hifi-btn hifi-btn-lamp min-h-[2rem] px-2 text-[10px] font-bold tracking-wider uppercase'
+                          : 'hifi-btn min-h-[2rem] px-2 text-[10px] font-bold tracking-wider uppercase'
+                      }
+                    >
+                      <Star
+                        className={`h-3.5 w-3.5 ${isFavorited ? 'fill-current' : ''}`}
+                        aria-hidden="true"
+                      />
+                      <span className="hidden sm:inline">{isFavorited ? 'Saved' : 'Fav'}</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={engageScreensaver}
-                    className="hifi-btn hifi-btn-lamp min-h-[1.9rem] px-2.5 text-[10px] font-bold tracking-wider uppercase"
+                    className="hifi-btn hifi-btn-lamp min-h-[2rem] px-2.5 text-[10px] font-bold tracking-wider uppercase"
                   >
                     <Gauge className="h-3 w-3" aria-hidden="true" />
                     <span>VU Display</span>
@@ -239,7 +315,7 @@ export const ReceiverDeckView: React.FC<ReceiverDeckViewProps> = ({
                   <button
                     type="button"
                     onClick={() => onNavigate('vault')}
-                    className="hifi-btn min-h-[1.9rem] px-2.5 text-[10px] font-bold tracking-wider uppercase"
+                    className="hifi-btn min-h-[2rem] px-2.5 text-[10px] font-bold tracking-wider uppercase"
                   >
                     <span>Browse Crate</span>
                   </button>
@@ -273,9 +349,7 @@ export const ReceiverDeckView: React.FC<ReceiverDeckViewProps> = ({
                   </span>
                 )}
                 {duration > 0 ? (
-                  <span className="hifi-badge hifi-mono px-2 py-0.5 text-[11px]">
-                    REM {formatRemainingTime(displayElapsed, duration)}
-                  </span>
+                  <DeckRemainingBadge duration={duration} scrubPreview={scrubPreview} />
                 ) : track ? (
                   <span className="hifi-badge hifi-badge-lamp hifi-mono flex items-center gap-1 px-2 py-0.5 text-[11px]">
                     <Radio className="h-3 w-3" aria-hidden="true" />
@@ -339,7 +413,7 @@ export const ReceiverDeckView: React.FC<ReceiverDeckViewProps> = ({
             <button
               type="button"
               onClick={() => onNavigate('queue')}
-              className="hifi-btn min-h-[1.9rem] px-2.5 text-[11px] font-semibold tracking-wider uppercase"
+              className="hifi-btn min-h-[2rem] px-2.5 text-[11px] font-semibold tracking-wider uppercase"
             >
               <span>Cue Sheet</span>
               <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -409,7 +483,7 @@ export const ReceiverDeckView: React.FC<ReceiverDeckViewProps> = ({
             <button
               type="button"
               onClick={() => onNavigate('zones')}
-              className="hifi-btn min-h-[1.9rem] px-2.5 text-[11px] font-semibold tracking-wider uppercase"
+              className="hifi-btn min-h-[2rem] px-2.5 text-[11px] font-semibold tracking-wider uppercase"
             >
               <span>Zone Matrix</span>
               <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ChevronRight,
@@ -10,6 +10,7 @@ import {
   RefreshCw,
   Search,
   Sparkles,
+  Star,
 } from 'lucide-react';
 import type { XmlBrowserItem, XmlBrowserPage } from '@/lms/types';
 import { useLms } from '@/state';
@@ -28,6 +29,8 @@ export const RadioAppsSection: React.FC = () => {
     getAppsAndRadios,
     browseXmlBrowser,
     executeXmlBrowserAction,
+    favoriteUrls,
+    toggleFavorite,
   } = useLms();
 
   const [rootItems, setRootItems] = useState<XmlBrowserItem[]>([]);
@@ -38,21 +41,29 @@ export const RadioAppsSection: React.FC = () => {
   const [searchTerms, setSearchTerms] = useState<Record<string, string>>({});
   const [busyItemId, setBusyItemId] = useState<string | null>(null);
 
+  const reqSeqRef = useRef<number>(0);
+
   const loadRoot = useCallback(async () => {
+    const seq = ++reqSeqRef.current;
     setLoading(true);
     setError(null);
     try {
       const items = await getAppsAndRadios();
+      if (seq !== reqSeqRef.current) return;
       setRootItems(items);
     } catch (err) {
+      if (seq !== reqSeqRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [getAppsAndRadios]);
 
   useEffect(() => {
     setStack([]);
+    setSearchTerms({});
     void loadRoot();
   }, [loadRoot, isDemoMode, activePlayerId]);
 
@@ -60,10 +71,12 @@ export const RadioAppsSection: React.FC = () => {
   const currentPage = currentEntry?.page ?? null;
 
   const openItem = async (item: XmlBrowserItem, searchTerm?: string) => {
+    const seq = ++reqSeqRef.current;
     setBusyItemId(item.id);
     setError(null);
     try {
       const result = await executeXmlBrowserAction(item, 'go', searchTerm);
+      if (seq !== reqSeqRef.current) return;
       if (result) {
         const title = searchTerm ? `${item.name}: "${searchTerm}"` : result.title || item.name;
         setStack((prev) => [...prev, { title, page: result }]);
@@ -73,13 +86,20 @@ export const RadioAppsSection: React.FC = () => {
           searchTerm,
           start: 0,
           limit: PAGE_LIMIT,
+          actionSpec: item.actions?.go ?? item.baseActions?.go,
+          itemParams: item.params,
+          commonParams: item.commonParams,
         });
+        if (seq !== reqSeqRef.current) return;
         setStack((prev) => [...prev, { title: page.title || item.name, page }]);
       }
     } catch (err) {
+      if (seq !== reqSeqRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusyItemId(null);
+      if (seq === reqSeqRef.current) {
+        setBusyItemId(null);
+      }
     }
   };
 
@@ -100,15 +120,21 @@ export const RadioAppsSection: React.FC = () => {
 
   const handleLoadMore = async () => {
     if (!currentPage || loadingMore) return;
+    const seq = ++reqSeqRef.current;
     setLoadingMore(true);
     setError(null);
     try {
+      // Replay exact persisted Jive actionSpec/itemParams/commonParams for pagination
       const nextPage = await browseXmlBrowser(currentPage.cmd, {
         itemId: currentPage.itemId,
         searchTerm: currentPage.searchTerm,
         start: currentPage.items.length,
         limit: PAGE_LIMIT,
+        actionSpec: currentPage.actionSpec,
+        itemParams: currentPage.itemParams,
+        commonParams: currentPage.commonParams,
       });
+      if (seq !== reqSeqRef.current) return;
       setStack((prev) => {
         if (prev.length === 0) return prev;
         const next = [...prev];
@@ -128,13 +154,55 @@ export const RadioAppsSection: React.FC = () => {
         return next;
       });
     } catch (err) {
+      if (seq !== reqSeqRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoadingMore(false);
+      if (seq === reqSeqRef.current) {
+        setLoadingMore(false);
+      }
+    }
+  };
+
+  const handleRefresh = () => {
+    if (stack.length === 0) {
+      void loadRoot();
+    } else if (currentPage) {
+      const seq = ++reqSeqRef.current;
+      setLoading(true);
+      setError(null);
+      // Replay exact persisted Jive actionSpec/itemParams/commonParams on refresh
+      void browseXmlBrowser(currentPage.cmd, {
+        itemId: currentPage.itemId,
+        searchTerm: currentPage.searchTerm,
+        start: 0,
+        limit: PAGE_LIMIT,
+        actionSpec: currentPage.actionSpec,
+        itemParams: currentPage.itemParams,
+        commonParams: currentPage.commonParams,
+      })
+        .then((refreshed) => {
+          if (seq !== reqSeqRef.current) return;
+          setStack((prev) => {
+            if (prev.length === 0) return prev;
+            const next = [...prev];
+            next[next.length - 1] = { ...next[next.length - 1], page: refreshed };
+            return next;
+          });
+        })
+        .catch((err) => {
+          if (seq !== reqSeqRef.current) return;
+          setError(err instanceof Error ? err.message : String(err));
+        })
+        .finally(() => {
+          if (seq === reqSeqRef.current) {
+            setLoading(false);
+          }
+        });
     }
   };
 
   const navigateBreadcrumb = (index: number) => {
+    reqSeqRef.current += 1;
     if (index < 0) {
       setStack([]);
     } else {
@@ -152,8 +220,11 @@ export const RadioAppsSection: React.FC = () => {
           {stack.length > 0 && (
             <button
               type="button"
-              onClick={() => setStack((prev) => prev.slice(0, -1))}
-              className="hifi-btn mr-1 min-h-[1.9rem] px-2 text-[11px] font-semibold uppercase"
+              onClick={() => {
+                reqSeqRef.current += 1;
+                setStack((prev) => prev.slice(0, -1));
+              }}
+              className="hifi-btn mr-1 min-h-[2rem] px-2 text-[11px] font-semibold uppercase"
               aria-label="Go back one level"
             >
               <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
@@ -196,31 +267,9 @@ export const RadioAppsSection: React.FC = () => {
 
         <button
           type="button"
-          onClick={() => {
-            if (stack.length === 0) {
-              void loadRoot();
-            } else if (currentPage) {
-              setLoading(true);
-              void browseXmlBrowser(currentPage.cmd, {
-                itemId: currentPage.itemId,
-                searchTerm: currentPage.searchTerm,
-                start: 0,
-                limit: PAGE_LIMIT,
-              })
-                .then((refreshed) => {
-                  setStack((prev) => {
-                    if (prev.length === 0) return prev;
-                    const next = [...prev];
-                    next[next.length - 1] = { ...next[next.length - 1], page: refreshed };
-                    return next;
-                  });
-                })
-                .catch((err) => setError(err instanceof Error ? err.message : String(err)))
-                .finally(() => setLoading(false));
-            }
-          }}
+          onClick={handleRefresh}
           disabled={loading}
-          className="hifi-btn min-h-[1.9rem] px-2.5 text-[11px] font-semibold uppercase"
+          className="hifi-btn min-h-[2rem] px-2.5 text-[11px] font-semibold uppercase"
         >
           <RefreshCw
             className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`}
@@ -267,6 +316,7 @@ export const RadioAppsSection: React.FC = () => {
             );
             const isBusy = busyItemId === item.id;
             const searchValue = searchTerms[itemKey] ?? '';
+            const isFav = Boolean(item.url && favoriteUrls.has(item.url));
 
             return (
               <li
@@ -279,6 +329,8 @@ export const RadioAppsSection: React.FC = () => {
                       <img
                         src={item.icon}
                         alt=""
+                        loading="lazy"
+                        decoding="async"
                         className="h-10 w-10 shrink-0 rounded border border-[var(--hifi-border)] bg-black/20 object-cover"
                       />
                     ) : (
@@ -347,6 +399,36 @@ export const RadioAppsSection: React.FC = () => {
                   {/* Row Actions */}
                   {!item.isSearch && (
                     <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                      {item.url && canPlay && (
+                        <button
+                          type="button"
+                          aria-pressed={isFav}
+                          onClick={() =>
+                            void toggleFavorite({
+                              url: item.url!,
+                              title: item.name,
+                              type: item.type ?? 'audio',
+                              icon: item.icon,
+                            })
+                          }
+                          aria-label={
+                            isFav
+                              ? `Remove ${item.name} from Favorites`
+                              : `Save ${item.name} to Favorites`
+                          }
+                          title={isFav ? 'Remove from Favorites' : 'Save to Favorites'}
+                          className={
+                            isFav
+                              ? 'hifi-btn hifi-btn-lamp min-h-[2rem] min-w-[2rem] px-1.5'
+                              : 'hifi-btn min-h-[2rem] min-w-[2rem] px-1.5'
+                          }
+                        >
+                          <Star
+                            className={`h-3.5 w-3.5 ${isFav ? 'fill-current' : ''}`}
+                            aria-hidden="true"
+                          />
+                        </button>
+                      )}
                       {canPlay && (
                         <button
                           type="button"

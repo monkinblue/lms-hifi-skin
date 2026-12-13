@@ -36,26 +36,12 @@ import type {
   XmlBrowserPage,
 } from './types';
 
-/**
- * Checks whether `?demo=1` or `?demo=true` is explicitly present in a query string.
- * Default skin behavior is ALWAYS live same-origin `/jsonrpc.js` unless explicitly opted in.
- */
-export function isDemoQueryParamEnabled(search?: string): boolean {
-  const query =
-    search !== undefined
-      ? search
-      : typeof window !== 'undefined'
-        ? window.location.search
-        : '';
-  if (!query) return false;
-  try {
-    const params = new URLSearchParams(query);
-    const val = params.get('demo')?.trim().toLowerCase();
-    return val === '1' || val === 'true' || val === 'yes';
-  } catch {
-    return false;
-  }
-}
+import {
+  DEMO_INITIAL_PLAYER_ID,
+  getInitialPlayerQueryParam,
+  isDemoQueryParamEnabled,
+} from './urlParams';
+export { DEMO_INITIAL_PLAYER_ID, getInitialPlayerQueryParam, isDemoQueryParamEnabled };
 
 // ----------------------------------------------------------------------------
 // Bespoke Vintage LP Sleeve & Tuner Inline SVGs (Zero External URLs)
@@ -722,8 +708,6 @@ function normId(id: string): string {
   return id.trim().toLowerCase();
 }
 
-export const DEMO_INITIAL_PLAYER_ID = '02:19:74:00:00:01';
-
 /**
  * Fully interactive offline Audiophile Vintage Hi-Fi Simulation Core implementing `LmsApi`.
  * Activated ONLY when explicitly requested via `?demo=1` or user toggle; live same-origin
@@ -731,6 +715,63 @@ export const DEMO_INITIAL_PLAYER_ID = '02:19:74:00:00:01';
  */
 export class DemoLmsApi implements LmsApi {
   private readonly states = new Map<string, DemoPlayerState>();
+  private rootFavorites: Favorite[] = [
+    {
+      id: 'fav-folder-1',
+      name: 'Lossless Radio Presets',
+      type: 'link',
+      image: COVERS.tunerBlue,
+      hasItems: true,
+      isAudio: false,
+    },
+    {
+      id: 'fav-2',
+      name: 'Kind of Blue (24/192 Master) — Miles Davis',
+      type: 'playlist',
+      image: COVERS.kindOfBlue,
+      hasItems: false,
+      isAudio: true,
+      url: 'db:album.title=Kind%20of%20Blue',
+    },
+    {
+      id: 'fav-3',
+      name: 'Deacon Blues — Steely Dan',
+      type: 'audio',
+      image: COVERS.aja,
+      hasItems: false,
+      isAudio: true,
+      url: 'file:///audiophile/masters/alb-2/trk-203.flc',
+    },
+  ];
+  private radioFolderFavorites: Favorite[] = [
+    {
+      id: 'fav-1.1',
+      name: 'Radio Paradise — Main Mix (FLAC)',
+      type: 'audio',
+      image: COVERS.tunerAmber,
+      hasItems: false,
+      isAudio: true,
+      url: 'https://stream.radioparadise.com/flac',
+    },
+    {
+      id: 'fav-1.2',
+      name: 'Radio Paradise — Mellow Mix (FLAC)',
+      type: 'audio',
+      image: COVERS.tunerAmber,
+      hasItems: false,
+      isAudio: true,
+      url: 'https://stream.radioparadise.com/mellow-flac',
+    },
+    {
+      id: 'fav-1.3',
+      name: 'WBGO 88.3 FM — Newark Jazz',
+      type: 'audio',
+      image: COVERS.tunerBlue,
+      hasItems: false,
+      isAudio: true,
+      url: 'https://wbgo.streamguys1.com/wbgo128',
+    },
+  ];
   private playlists: DemoPlaylistRecord[] = [
     {
       id: 'pl-1',
@@ -1399,63 +1440,40 @@ export class DemoLmsApi implements LmsApi {
 
   async getFavorites(itemId?: string): Promise<Favorite[]> {
     if (itemId === 'fav-folder-1') {
-      return [
-        {
-          id: 'fav-1.1',
-          name: 'Radio Paradise — Main Mix (FLAC)',
-          type: 'audio',
-          image: COVERS.tunerAmber,
-          hasItems: false,
-          isAudio: true,
-          url: 'https://stream.radioparadise.com/flac',
-        },
-        {
-          id: 'fav-1.2',
-          name: 'Radio Paradise — Mellow Mix (FLAC)',
-          type: 'audio',
-          image: COVERS.tunerAmber,
-          hasItems: false,
-          isAudio: true,
-          url: 'https://stream.radioparadise.com/mellow-flac',
-        },
-        {
-          id: 'fav-1.3',
-          name: 'WBGO 88.3 FM — Newark Jazz',
-          type: 'audio',
-          image: COVERS.tunerBlue,
-          hasItems: false,
-          isAudio: true,
-          url: 'https://wbgo.streamguys1.com/wbgo128',
-        },
-      ];
+      return this.radioFolderFavorites.map((f) => ({ ...f }));
     }
+    return this.rootFavorites.map((f) => ({ ...f }));
+  }
 
-    return [
+  async addFavorite(
+    url: string,
+    title: string,
+    options?: { type?: string; icon?: string },
+  ): Promise<void> {
+    const cleanUrl = url.trim();
+    const cleanTitle = title.trim();
+    if (!cleanUrl || !cleanTitle) return;
+    const exists =
+      this.rootFavorites.some((f) => f.url === cleanUrl) ||
+      this.radioFolderFavorites.some((f) => f.url === cleanUrl);
+    if (exists) return;
+    this.rootFavorites = [
+      ...this.rootFavorites,
       {
-        id: 'fav-folder-1',
-        name: 'Lossless Radio Presets',
-        type: 'link',
-        image: COVERS.tunerBlue,
-        hasItems: true,
-        isAudio: false,
-      },
-      {
-        id: 'fav-2',
-        name: 'Kind of Blue (24/192 Master) — Miles Davis',
-        type: 'playlist',
-        image: COVERS.kindOfBlue,
+        id: `fav-custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: cleanTitle,
+        type: options?.type ?? 'audio',
+        image: options?.icon ?? COVERS.kindOfBlue,
         hasItems: false,
         isAudio: true,
-      },
-      {
-        id: 'fav-3',
-        name: 'Deacon Blues — Steely Dan',
-        type: 'audio',
-        image: COVERS.aja,
-        hasItems: false,
-        isAudio: true,
+        url: cleanUrl,
       },
     ];
+  }
+
+  async deleteFavorite(itemId: string): Promise<void> {
+    this.rootFavorites = this.rootFavorites.filter((f) => f.id !== itemId);
+    this.radioFolderFavorites = this.radioFolderFavorites.filter((f) => f.id !== itemId);
   }
 
   async getMusicFolder(folderId?: string): Promise<MusicFolderItem[]> {
@@ -1575,6 +1593,15 @@ export class DemoLmsApi implements LmsApi {
     this.applyQueueTracks(playerId, tracks, cmd, 0);
   }
 
+  async playPlaylistFromTrack(
+    playerId: string,
+    playlistId: string,
+    trackIndex: number,
+  ): Promise<void> {
+    const tracks = await this.getPlaylistTracks(playlistId);
+    this.applyQueueTracks(playerId, tracks, 'load', trackIndex);
+  }
+
   async playFavorite(
     playerId: string,
     favoriteId: string,
@@ -1587,6 +1614,24 @@ export class DemoLmsApi implements LmsApi {
     if (favoriteId === 'fav-3') {
       await this.queueTrack(playerId, 'trk-203', cmd);
       return;
+    }
+    const found =
+      this.rootFavorites.find((f) => f.id === favoriteId) ??
+      this.radioFolderFavorites.find((f) => f.id === favoriteId);
+    if (found?.url) {
+      const matchedTrack = DEMO_TRACKS.find((t) => t.url === found.url);
+      if (matchedTrack) {
+        await this.queueTrack(playerId, matchedTrack.id, cmd);
+        return;
+      }
+      if (found.url.startsWith('db:album.title=')) {
+        const albumTitle = decodeURIComponent(found.url.slice('db:album.title='.length)).toLowerCase();
+        const matchedAlbum = DEMO_ALBUMS.find((a) => a.title.toLowerCase() === albumTitle);
+        if (matchedAlbum) {
+          await this.queueAlbum(playerId, matchedAlbum.id, cmd);
+          return;
+        }
+      }
     }
 
     const isJazzFm = favoriteId === 'fav-1.3';
@@ -1822,45 +1867,48 @@ export class DemoLmsApi implements LmsApi {
             isSearch: true,
             inputPrompt: 'Enter artist or genre seed for Pyrrha',
           },
-          {
-            id: 'pyrrha-st-1',
-            name: 'Miles Davis & Bill Evans Jazz Radio',
-            subtitle: 'Pyrrha Station · AAC 192kbps',
-            cmd,
-            kind: 'item',
-            type: 'audio',
-            style: 'itemplay',
-            icon: COVERS.kindOfBlue,
-            hasItems: false,
-            isAudio: true,
-            isSearch: false,
-          },
-          {
-            id: 'pyrrha-st-2',
-            name: 'Steely Dan Studio Perfection Radio',
-            subtitle: 'Pyrrha Station · AAC 192kbps',
-            cmd,
-            kind: 'item',
-            type: 'audio',
-            style: 'itemplay',
-            icon: COVERS.aja,
-            hasItems: false,
-            isAudio: true,
-            isSearch: false,
-          },
-          {
-            id: 'pyrrha-st-3',
-            name: 'Fleetwood Mac & 70s Analog Rock Radio',
-            subtitle: 'Pyrrha Station · AAC 192kbps',
-            cmd,
-            kind: 'item',
-            type: 'audio',
-            style: 'itemplay',
-            icon: COVERS.rumours,
-            hasItems: false,
-            isAudio: true,
-            isSearch: false,
-          },
+            {
+              id: 'pyrrha-st-1',
+              name: 'Miles Davis & Bill Evans Jazz Radio',
+              subtitle: 'Pyrrha Station · AAC 192kbps',
+              cmd,
+              kind: 'item',
+              type: 'audio',
+              style: 'itemplay',
+              icon: COVERS.kindOfBlue,
+              hasItems: false,
+              isAudio: true,
+              isSearch: false,
+              url: 'pandora://station/miles-bill-evans',
+            },
+            {
+              id: 'pyrrha-st-2',
+              name: 'Steely Dan Studio Perfection Radio',
+              subtitle: 'Pyrrha Station · AAC 192kbps',
+              cmd,
+              kind: 'item',
+              type: 'audio',
+              style: 'itemplay',
+              icon: COVERS.aja,
+              hasItems: false,
+              isAudio: true,
+              isSearch: false,
+              url: 'pandora://station/steely-dan',
+            },
+            {
+              id: 'pyrrha-st-3',
+              name: 'Fleetwood Mac & 70s Analog Rock Radio',
+              subtitle: 'Pyrrha Station · AAC 192kbps',
+              cmd,
+              kind: 'item',
+              type: 'audio',
+              style: 'itemplay',
+              icon: COVERS.rumours,
+              hasItems: false,
+              isAudio: true,
+              isSearch: false,
+              url: 'pandora://station/fleetwood-mac',
+            },
         ],
       };
     }
@@ -1879,6 +1927,7 @@ export class DemoLmsApi implements LmsApi {
           hasItems: false,
           isAudio: true,
           isSearch: false,
+          url: 'https://stream.radioparadise.com/flac',
         },
         {
           id: 'rp-mellow',
@@ -1892,6 +1941,7 @@ export class DemoLmsApi implements LmsApi {
           hasItems: false,
           isAudio: true,
           isSearch: false,
+          url: 'https://stream.radioparadise.com/mellow-flac',
         },
         {
           id: 'rp-rock',
@@ -1905,6 +1955,7 @@ export class DemoLmsApi implements LmsApi {
           hasItems: false,
           isAudio: true,
           isSearch: false,
+          url: 'https://stream.radioparadise.com/rock-flac',
         },
         {
           id: 'rp-global',
@@ -1918,6 +1969,7 @@ export class DemoLmsApi implements LmsApi {
           hasItems: false,
           isAudio: true,
           isSearch: false,
+          url: 'https://stream.radioparadise.com/global-flac',
         },
       ];
 

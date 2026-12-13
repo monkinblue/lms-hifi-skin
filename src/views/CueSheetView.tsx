@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -36,15 +36,20 @@ export const CueSheetView: React.FC = () => {
   const [customTracks, setCustomTracks] = useState<Track[]>([]);
   const [sliceLoading, setSliceLoading] = useState<boolean>(false);
   const [sliceError, setSliceError] = useState<string | null>(null);
+  const [mutating, setMutating] = useState<boolean>(false);
 
   const [playlistName, setPlaylistName] = useState<string>('');
   const [clearConfirmOpen, setClearConfirmOpen] = useState<boolean>(false);
+
+  const mutatingRef = useRef<boolean>(false);
+  const sliceReqSeqRef = useRef<number>(0);
 
   const totalTracks = status?.playlistTracks ?? 0;
   const activeIndex = status?.playlistCurIndex ?? -1;
 
   // Reset custom paging when active zone changes
   useEffect(() => {
+    sliceReqSeqRef.current += 1;
     setCustomWindowStart(null);
     setCustomTracks([]);
     setSliceError(null);
@@ -52,21 +57,52 @@ export const CueSheetView: React.FC = () => {
 
   const fetchWindow = useCallback(
     async (start: number) => {
-      const clampedStart = Math.max(0, Math.min(Math.max(0, totalTracks - 1), start));
+      if (totalTracks <= 0) {
+        setCustomWindowStart(null);
+        setCustomTracks([]);
+        return;
+      }
+      const maxStart = Math.max(
+        0,
+        Math.floor((totalTracks - 1) / QUEUE_SLICE_LIMIT) * QUEUE_SLICE_LIMIT,
+      );
+      const clampedStart = Math.max(0, Math.min(maxStart, Math.floor(start)));
+      const seq = ++sliceReqSeqRef.current;
       setSliceLoading(true);
       setSliceError(null);
       try {
         const tracks = await loadQueueSlice(clampedStart, QUEUE_SLICE_LIMIT);
+        if (seq !== sliceReqSeqRef.current) return;
         setCustomWindowStart(clampedStart);
         setCustomTracks(tracks);
       } catch (err) {
+        if (seq !== sliceReqSeqRef.current) return;
         setSliceError(err instanceof Error ? err.message : String(err));
       } finally {
-        setSliceLoading(false);
+        if (seq === sliceReqSeqRef.current) {
+          setSliceLoading(false);
+        }
       }
     },
     [loadQueueSlice, totalTracks],
   );
+
+  // Auto-clamp stale custom slice if queue shrank or was cleared externally
+  useEffect(() => {
+    if (customWindowStart === null) return;
+    if (totalTracks === 0) {
+      setCustomWindowStart(null);
+      setCustomTracks([]);
+      return;
+    }
+    if (customWindowStart >= totalTracks) {
+      const clampedStart = Math.max(
+        0,
+        Math.floor((totalTracks - 1) / QUEUE_SLICE_LIMIT) * QUEUE_SLICE_LIMIT,
+      );
+      void fetchWindow(clampedStart);
+    }
+  }, [customWindowStart, totalTracks, fetchWindow]);
 
   const effectiveStart =
     customWindowStart !== null ? customWindowStart : (status?.queueWindowStart ?? 0);
@@ -81,26 +117,52 @@ export const CueSheetView: React.FC = () => {
   const canPagePrev = effectiveStart > 0;
   const canPageNext = windowEnd < totalTracks;
 
-  const handleMove = async (fromIdx: number, toIdx: number) => {
-    await moveQueueItem(fromIdx, toIdx);
-    if (customWindowStart !== null) {
-      await fetchWindow(customWindowStart);
+  const runLockedMutation = async (fn: () => Promise<void>) => {
+    if (mutatingRef.current) return;
+    mutatingRef.current = true;
+    setMutating(true);
+    try {
+      await fn();
+    } finally {
+      mutatingRef.current = false;
+      setMutating(false);
     }
   };
 
-  const handleRemove = async (idx: number) => {
-    await removeQueueIndex(idx);
-    if (customWindowStart !== null) {
-      await fetchWindow(customWindowStart);
-    }
-  };
+  const handleMove = (fromIdx: number, toIdx: number) =>
+    runLockedMutation(async () => {
+      await moveQueueItem(fromIdx, toIdx);
+      if (customWindowStart !== null) {
+        await fetchWindow(customWindowStart);
+      }
+    });
+
+  const handleRemove = (idx: number) =>
+    runLockedMutation(async () => {
+      await removeQueueIndex(idx);
+      if (customWindowStart !== null) {
+        const nextTotal = Math.max(0, totalTracks - 1);
+        if (nextTotal === 0) {
+          setCustomWindowStart(null);
+          setCustomTracks([]);
+        } else {
+          const safeStart =
+            customWindowStart >= nextTotal
+              ? Math.max(0, Math.floor((nextTotal - 1) / QUEUE_SLICE_LIMIT) * QUEUE_SLICE_LIMIT)
+              : customWindowStart;
+          await fetchWindow(safeStart);
+        }
+      }
+    });
 
   const handleSavePlaylist = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = playlistName.trim();
-    if (!trimmed) return;
-    await saveQueueAsPlaylist(trimmed);
-    setPlaylistName('');
+    if (!trimmed || mutatingRef.current) return;
+    await runLockedMutation(async () => {
+      await saveQueueAsPlaylist(trimmed);
+      setPlaylistName('');
+    });
   };
 
   return (
@@ -129,7 +191,7 @@ export const CueSheetView: React.FC = () => {
             <p className="hifi-mono mt-0.5 text-[11px] text-[var(--hifi-text-muted)]">
               {activePlayer ? activePlayer.name : 'No active zone'}
               {totalTracks > 0
-                ? ` · SHOWING ${effectiveStart + 1}–${windowEnd} OF ${totalTracks}`
+                ? ` · SHOWING ${Math.min(effectiveStart + 1, totalTracks)}–${Math.min(windowEnd, totalTracks)} OF ${totalTracks}`
                 : ' · QUEUE EMPTY'}
             </p>
           </div>
@@ -137,7 +199,7 @@ export const CueSheetView: React.FC = () => {
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
-              disabled={!canPagePrev || sliceLoading}
+              disabled={!canPagePrev || sliceLoading || mutating}
               onClick={() => void fetchWindow(Math.max(0, effectiveStart - QUEUE_SLICE_LIMIT))}
               className="hifi-btn min-h-[2.1rem] px-2.5 text-[11px] font-semibold uppercase"
             >
@@ -147,8 +209,9 @@ export const CueSheetView: React.FC = () => {
 
             <button
               type="button"
-              disabled={totalTracks === 0 || sliceLoading}
+              disabled={totalTracks === 0 || sliceLoading || mutating}
               onClick={() => {
+                sliceReqSeqRef.current += 1;
                 setCustomWindowStart(null);
                 setCustomTracks([]);
               }}
@@ -160,7 +223,7 @@ export const CueSheetView: React.FC = () => {
 
             <button
               type="button"
-              disabled={!canPageNext || sliceLoading}
+              disabled={!canPageNext || sliceLoading || mutating}
               onClick={() => void fetchWindow(effectiveStart + QUEUE_SLICE_LIMIT)}
               className="hifi-btn min-h-[2.1rem] px-2.5 text-[11px] font-semibold uppercase"
             >
@@ -182,12 +245,12 @@ export const CueSheetView: React.FC = () => {
               onChange={(e) => setPlaylistName(e.target.value)}
               aria-label="Save queue as playlist name"
               placeholder="Save current cue sheet as playlist..."
-              disabled={totalTracks === 0}
+              disabled={totalTracks === 0 || mutating}
               className="hifi-input min-h-[2.2rem] min-w-[13rem] flex-1 sm:max-w-sm px-3 text-xs"
             />
             <button
               type="submit"
-              disabled={totalTracks === 0 || playlistName.trim().length === 0}
+              disabled={totalTracks === 0 || playlistName.trim().length === 0 || mutating}
               className="hifi-btn min-h-[2.2rem] px-3 text-xs font-semibold tracking-wider uppercase"
             >
               <Save className="h-3.5 w-3.5" aria-hidden="true" />
@@ -197,7 +260,7 @@ export const CueSheetView: React.FC = () => {
 
           <button
             type="button"
-            disabled={totalTracks === 0}
+            disabled={totalTracks === 0 || mutating}
             onClick={() => setClearConfirmOpen(true)}
             className="hifi-btn hifi-btn-danger min-h-[2.2rem] px-3 text-xs font-semibold tracking-wider uppercase"
           >
@@ -244,6 +307,7 @@ export const CueSheetView: React.FC = () => {
                 >
                   <button
                     type="button"
+                    disabled={mutating}
                     onClick={() => void jumpToQueueIndex(absIndex)}
                     className="group flex min-w-0 flex-1 items-center gap-2.5 text-left focus-visible:outline-2 focus-visible:outline-offset-2"
                   >
@@ -313,42 +377,44 @@ export const CueSheetView: React.FC = () => {
 
                     <button
                       type="button"
+                      disabled={mutating}
                       onClick={() => void jumpToQueueIndex(absIndex)}
                       aria-label={`Cue track ${absIndex + 1}: ${track.title}`}
                       title="Cue Track"
-                      className="hifi-btn min-h-[1.9rem] min-w-[1.9rem] px-1.5"
+                      className="hifi-btn min-h-[2rem] min-w-[2rem] px-1.5"
                     >
                       <Play className="h-3 w-3 fill-current" aria-hidden="true" />
                     </button>
 
                     <button
                       type="button"
-                      disabled={absIndex <= 0}
+                      disabled={absIndex <= 0 || mutating}
                       onClick={() => void handleMove(absIndex, absIndex - 1)}
                       aria-label={`Move ${track.title} up`}
                       title="Move Up"
-                      className="hifi-btn min-h-[1.9rem] min-w-[1.9rem] px-1.5"
+                      className="hifi-btn min-h-[2rem] min-w-[2rem] px-1.5"
                     >
                       <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
 
                     <button
                       type="button"
-                      disabled={absIndex >= totalTracks - 1}
+                      disabled={absIndex >= totalTracks - 1 || mutating}
                       onClick={() => void handleMove(absIndex, absIndex + 1)}
                       aria-label={`Move ${track.title} down`}
                       title="Move Down"
-                      className="hifi-btn min-h-[1.9rem] min-w-[1.9rem] px-1.5"
+                      className="hifi-btn min-h-[2rem] min-w-[2rem] px-1.5"
                     >
                       <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
 
                     <button
                       type="button"
+                      disabled={mutating}
                       onClick={() => void handleRemove(absIndex)}
                       aria-label={`Remove ${track.title} from queue`}
                       title="Remove Track"
-                      className="hifi-btn hifi-btn-danger min-h-[1.9rem] min-w-[1.9rem] px-1.5"
+                      className="hifi-btn hifi-btn-danger min-h-[2rem] min-w-[2rem] px-1.5"
                     >
                       <X className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
@@ -368,9 +434,11 @@ export const CueSheetView: React.FC = () => {
         cancelLabel="Keep Queue"
         variant="danger"
         onConfirm={() => {
-          void clearQueue();
-          setCustomWindowStart(null);
-          setCustomTracks([]);
+          void runLockedMutation(async () => {
+            await clearQueue();
+            setCustomWindowStart(null);
+            setCustomTracks([]);
+          });
         }}
         onClose={() => setClearConfirmOpen(false)}
       />

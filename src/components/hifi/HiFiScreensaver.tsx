@@ -1,21 +1,35 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Lock,
+  Moon,
+  Pause,
+  Play,
+  SkipBack,
+  SkipForward,
+  Unlock,
+  Volume1,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 import {
   computeSeekProgress,
   formatDuration,
   formatRemainingTime,
+  formatSleepCountdown,
 } from '../../lms/seekInterpolation';
 import { useLms } from '../../state/LmsContext';
+import { usePlaybackClock, useSleepCountdown } from '../../state/PlaybackClockContext';
 import { AlbumSleeve } from './AlbumSleeve';
 import { TurntableDeck } from './TurntableDeck';
 import { VuMeterBank } from './VuMeterBank';
 
 export interface HiFiScreensaverProps {
   active: boolean;
-  onDismiss: () => void;
+  onDismiss: (immediate?: boolean) => void;
 }
 
 const MOUNT_GRACE_MS = 450;
-const POINTER_DISMISS_DISTANCE_PX = 12;
+const CONTROLS_AUTO_HIDE_MS = 6500;
 
 function formatClock(date: Date): string {
   const hh = String(date.getHours()).padStart(2, '0');
@@ -28,77 +42,119 @@ export const HiFiScreensaver: React.FC<HiFiScreensaverProps> = ({
   active,
   onDismiss,
 }) => {
-  const { status, elapsedTime, activePlayer, players, activeGroup, preferences } = useLms();
+  const {
+    status,
+    activePlayer,
+    players,
+    activeGroup,
+    preferences,
+    updatePreferences,
+    selectPlayer,
+    playbackControl,
+    adjustVolume,
+    setMute,
+    setGroupMute,
+  } = useLms();
+  const { elapsedTime } = usePlaybackClock();
+  const sleepRemaining = useSleepCountdown(
+    status?.sleepRemainingSec ?? 0,
+    status?.updatedAt,
+  );
+
   const [clockText, setClockText] = useState<string>(() => formatClock(new Date()));
+  const [rackLocked, setRackLocked] = useState<boolean>(false);
+  const [controlsVisible, setControlsVisible] = useState<boolean>(false);
 
   const mountedAtRef = useRef<number>(0);
-  const pointerOriginRef = useRef<{ x: number; y: number } | null>(null);
-  const dismissedRef = useRef<boolean>(false);
+  const hideControlsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rackLockedRef = useRef<boolean>(rackLocked);
+  rackLockedRef.current = rackLocked;
+
+  const scheduleControlsAutoHide = useCallback(() => {
+    if (hideControlsTimerRef.current !== null) {
+      clearTimeout(hideControlsTimerRef.current);
+      hideControlsTimerRef.current = null;
+    }
+    hideControlsTimerRef.current = setTimeout(() => {
+      hideControlsTimerRef.current = null;
+      setControlsVisible(false);
+    }, CONTROLS_AUTO_HIDE_MS);
+  }, []);
+
+  const revealControls = useCallback(() => {
+    setControlsVisible(true);
+    scheduleControlsAutoHide();
+  }, [scheduleControlsAutoHide]);
 
   // Live 1Hz rack clock while screensaver is displayed
   useEffect(() => {
-    if (!active) return;
+    if (!active) {
+      setControlsVisible(false);
+      if (hideControlsTimerRef.current !== null) {
+        clearTimeout(hideControlsTimerRef.current);
+        hideControlsTimerRef.current = null;
+      }
+      return;
+    }
+    mountedAtRef.current = Date.now();
     setClockText(formatClock(new Date()));
     const interval = setInterval(() => {
       setClockText(formatClock(new Date()));
     }, 1000);
-    return () => clearInterval(interval);
+    return () => {
+      clearInterval(interval);
+      if (hideControlsTimerRef.current !== null) {
+        clearTimeout(hideControlsTimerRef.current);
+        hideControlsTimerRef.current = null;
+      }
+    };
   }, [active]);
 
-  // 450ms mount grace window + >12px pointermove / click / keypress dismissal
+  // Clean keyboard handling: Escape always exits immediately with preventDefault; Space toggles playback
   useEffect(() => {
-    if (!active) {
-      pointerOriginRef.current = null;
-      dismissedRef.current = false;
-      return;
-    }
-
-    mountedAtRef.current = Date.now();
-    pointerOriginRef.current = null;
-    dismissedRef.current = false;
-
-    const triggerDismiss = () => {
-      if (dismissedRef.current) return;
-      if (Date.now() - mountedAtRef.current < MOUNT_GRACE_MS) return;
-      dismissedRef.current = true;
-      onDismiss();
-    };
-
-    const handlePointerMove = (e: PointerEvent) => {
-      if (Date.now() - mountedAtRef.current < MOUNT_GRACE_MS) {
-        pointerOriginRef.current = { x: e.clientX, y: e.clientY };
-        return;
-      }
-      if (!pointerOriginRef.current) {
-        pointerOriginRef.current = { x: e.clientX, y: e.clientY };
-        return;
-      }
-      const dx = e.clientX - pointerOriginRef.current.x;
-      const dy = e.clientY - pointerOriginRef.current.y;
-      if (Math.hypot(dx, dy) > POINTER_DISMISS_DISTANCE_PX) {
-        triggerDismiss();
-      }
-    };
-
-    const handlePointerDown = () => {
-      triggerDismiss();
-    };
+    if (!active) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      triggerDismiss();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onDismiss(true);
+        return;
+      }
+      if (Date.now() - mountedAtRef.current < MOUNT_GRACE_MS) return;
+
+      if (e.key === ' ' || e.code === 'Space') {
+        if (e.repeat) return;
+        e.preventDefault();
+        e.stopPropagation();
+        revealControls();
+        void playbackControl('toggle');
+        return;
+      }
+
+      if (!rackLockedRef.current) {
+        onDismiss(false);
+      } else {
+        revealControls();
+      }
     };
 
-    window.addEventListener('pointermove', handlePointerMove, { passive: true });
-    window.addEventListener('pointerdown', handlePointerDown, { passive: true });
-    window.addEventListener('keydown', handleKeyDown);
-
+    window.addEventListener('keydown', handleKeyDown, { capture: true });
     return () => {
-      window.removeEventListener('pointermove', handlePointerMove);
-      window.removeEventListener('pointerdown', handlePointerDown);
-      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keydown', handleKeyDown, { capture: true });
     };
-  }, [active, onDismiss]);
+  }, [active, onDismiss, playbackControl, revealControls]);
+
+  const upNextTrack = useMemo(() => {
+    if (!status || status.queue.length === 0) return null;
+    const curIdx = status.playlistCurIndex;
+    const baseStart = status.queueWindowStart;
+    return (
+      status.queue.find((item, idx) => (item.playlistIndex ?? baseStart + idx) === curIdx + 1) ??
+      null
+    );
+  }, [status]);
 
   if (!active) return null;
 
@@ -109,6 +165,9 @@ export const HiFiScreensaver: React.FC<HiFiScreensaverProps> = ({
   const muted = status?.muted ?? activePlayer?.muted ?? false;
   const isLive = duration <= 0 && Boolean(track?.remote || status?.isRemote);
   const progressPct = isLive ? 100 : computeSeekProgress(elapsedTime, duration);
+  const isHiRes = Boolean(track?.telemetry.isHiRes);
+  const isGroup = Boolean(activeGroup?.isGroup);
+  const effectiveMuted = isGroup ? Boolean(activeGroup?.allMuted) : muted;
 
   const lampColor = preferences.lampColor;
   const lampAccent = lampColor === 'amber' ? '#FFA834' : '#38C6FF';
@@ -123,7 +182,7 @@ export const HiFiScreensaver: React.FC<HiFiScreensaverProps> = ({
       : track?.telemetry.sampleRateLabel ?? '---';
   const bitrateLabel = track?.telemetry.bitrateLabel ?? '---';
   const gainLabel = muted ? 'MUTED' : `${Math.round(volume)}%`;
-  const hiResBadge = track?.telemetry.isHiRes
+  const hiResBadge = isHiRes
     ? 'HI-RES'
     : track?.telemetry.isLossless
       ? codecLabel
@@ -133,6 +192,28 @@ export const HiFiScreensaver: React.FC<HiFiScreensaverProps> = ({
     (activeGroup?.members ?? []).map((m) => m.id.toLowerCase()),
   );
 
+  const handleStageTap = () => {
+    if (Date.now() - mountedAtRef.current < MOUNT_GRACE_MS) return;
+    if (controlsVisible) {
+      setControlsVisible(false);
+    } else {
+      revealControls();
+    }
+  };
+
+  const handleMuteToggle = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    revealControls();
+    if (isGroup && activeGroup) {
+      void setGroupMute(
+        activeGroup.members.map((m) => m.id),
+        !activeGroup.allMuted,
+      );
+    } else {
+      void setMute('toggle');
+    }
+  };
+
   return (
     <div
       data-finish="blackglass"
@@ -140,13 +221,17 @@ export const HiFiScreensaver: React.FC<HiFiScreensaverProps> = ({
       data-motion={preferences.motionEffects ? 'on' : 'off'}
       role="region"
       aria-label="Ambient dual-VU audiophile rack display"
+      onClick={handleStageTap}
       className="fixed inset-0 z-50 flex h-[100dvh] w-full flex-col overflow-hidden bg-[#04070B] text-[#EFF5FB] select-none"
       style={{
         backgroundImage: `radial-gradient(ellipse at 50% 8%, ${lampAmbient} 0%, #05090F 54%, #020407 100%)`,
       }}
     >
       {/* Top Rack Display Header */}
-      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-[#1D2B3B] bg-[#060B11]/90 px-4 py-2.5 sm:px-6">
+      <header
+        onClick={(e) => e.stopPropagation()}
+        className="hifi-safe-top flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#1D2B3B] bg-[#060B11]/90 px-4 py-2.5 sm:px-6"
+      >
         <div className="flex min-w-0 items-center gap-2.5">
           <span
             className="hifi-jewel"
@@ -161,9 +246,15 @@ export const HiFiScreensaver: React.FC<HiFiScreensaverProps> = ({
               {activePlayer.name}
             </span>
           )}
+          {sleepRemaining > 0 && (
+            <span className="hifi-badge hifi-badge-lamp hifi-mono inline-flex items-center gap-1 px-2 py-0.5 text-[11px]">
+              <Moon className="h-3 w-3" aria-hidden="true" />
+              <span>{formatSleepCountdown(sleepRemaining)}</span>
+            </span>
+          )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-3">
+        <div className="flex shrink-0 items-center gap-2">
           <span
             className="hifi-mono text-sm font-semibold tracking-widest sm:text-base"
             style={{ color: lampBright }}
@@ -172,11 +263,37 @@ export const HiFiScreensaver: React.FC<HiFiScreensaverProps> = ({
           </span>
           <button
             type="button"
+            aria-pressed={rackLocked}
             onClick={(e) => {
               e.stopPropagation();
-              onDismiss();
+              setRackLocked((prev) => !prev);
+              revealControls();
             }}
-            className="hifi-btn hifi-btn-ghost border border-[#2C3E52] px-2.5 py-1 text-xs text-[#C8D7E6]"
+            title={
+              rackLocked
+                ? 'Rack Lock ON — only ESC or EXIT dismisses display'
+                : 'Rack Lock OFF — tap anywhere for dim dark-room controls'
+            }
+            className={
+              rackLocked
+                ? 'hifi-btn hifi-btn-lamp min-h-[2rem] px-2.5 py-1 text-xs'
+                : 'hifi-btn hifi-btn-ghost min-h-[2rem] border border-[#2C3E52] px-2.5 py-1 text-xs text-[#C8D7E6]'
+            }
+          >
+            {rackLocked ? (
+              <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            <span className="hidden sm:inline">{rackLocked ? 'LOCKED' : 'RACK LOCK'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onDismiss(true);
+            }}
+            className="hifi-btn hifi-btn-ghost min-h-[2rem] border border-[#2C3E52] px-2.5 py-1 text-xs text-[#C8D7E6]"
           >
             EXIT
           </button>
@@ -188,7 +305,6 @@ export const HiFiScreensaver: React.FC<HiFiScreensaverProps> = ({
         {/* Oversized Backlit Dual Curved-Arc VU Meter Bank */}
         <VuMeterBank
           mode={mode}
-          elapsedTime={elapsedTime}
           duration={duration}
           volume={volume}
           muted={muted}
@@ -198,6 +314,11 @@ export const HiFiScreensaver: React.FC<HiFiScreensaverProps> = ({
           codec={track?.telemetry.codec}
           lampColor={lampColor}
           motionEffects={preferences.motionEffects}
+          sensitivity={preferences.vuSensitivity}
+          onChangeSensitivity={(vuSensitivity) => {
+            updatePreferences({ vuSensitivity });
+            revealControls();
+          }}
           variant="screensaver"
         />
 
@@ -214,7 +335,7 @@ export const HiFiScreensaver: React.FC<HiFiScreensaverProps> = ({
             />
           </div>
 
-          {/* Bold Now Playing Typography, Tuning Progress & Illuminated Signal Lamps */}
+          {/* Bold Now Playing Typography, Tuning Progress, Signal Lamps & Up-Next Strip */}
           <div className="flex min-w-0 flex-col gap-3">
             <div className="min-w-0">
               <p className="hifi-engraved text-xs tracking-[0.2em] text-[#8EA6BE]">
@@ -293,27 +414,149 @@ export const HiFiScreensaver: React.FC<HiFiScreensaverProps> = ({
                 </div>
               ))}
             </div>
+
+            {/* Up Next Strip */}
+            {upNextTrack && (
+              <div className="flex items-center justify-between gap-2 rounded border border-[#1B2A3A] bg-[#060C14]/80 px-3 py-1.5 text-xs">
+                <span className="hifi-engraved shrink-0 text-[10px] tracking-[0.18em] text-[#8EA6BE]">
+                  UP NEXT
+                </span>
+                <span className="min-w-0 flex-1 truncate text-[#D7E4F0]">
+                  <span className="font-semibold">{upNextTrack.title}</span>
+                  {upNextTrack.artist ? ` — ${upNextTrack.artist}` : ''}
+                </span>
+                <span className="hifi-mono shrink-0 text-[11px] text-[#8EA6BE]">
+                  {upNextTrack.duration > 0 ? formatDuration(upNextTrack.duration) : 'LIVE'}
+                </span>
+              </div>
+            )}
           </div>
 
-          {/* Compact Spinning Turntable / Open-Reel Companion (Desktop Screens) */}
-          <div className="hidden lg:block">
+          {/* Compact Interactive Turntable / Open-Reel Companion */}
+          <div className="hidden lg:block" onClick={(e) => e.stopPropagation()}>
             <TurntableDeck
               mode={mode}
               mechanism={preferences.deckMechanism}
               artworkUrl={track?.artworkUrl}
               trackTitle={track?.title}
               artistName={track?.artist}
-              elapsedTime={elapsedTime}
               duration={duration}
+              isHiRes={isHiRes}
               motionEffects={preferences.motionEffects}
+              disabled={!activePlayer}
+              onTogglePlay={() => {
+                revealControls();
+                void playbackControl('toggle');
+              }}
               size="sm"
             />
           </div>
         </div>
+
+        {/* Dim Dark-Room Tap-for-Controls Transport Dock (revealed on tap without exiting!) */}
+        {controlsVisible && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            role="toolbar"
+            aria-label="Dark-room transport controls"
+            className="mx-auto flex flex-wrap items-center justify-center gap-2 rounded-md border border-[#2B3F54] bg-[#070E18]/92 px-3.5 py-2 shadow-2xl"
+          >
+            <button
+              type="button"
+              disabled={!activePlayer}
+              onClick={() => {
+                revealControls();
+                void playbackControl('prev');
+              }}
+              aria-label="Previous Track"
+              className="hifi-btn min-h-[2.3rem] min-w-[2.3rem] px-2.5"
+            >
+              <SkipBack className="h-4 w-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              disabled={!activePlayer}
+              onClick={() => {
+                revealControls();
+                void playbackControl('toggle');
+              }}
+              aria-label={mode === 'play' ? 'Pause Playback' : 'Start Playback'}
+              className="hifi-btn hifi-btn-lamp min-h-[2.4rem] min-w-[3.2rem] px-3"
+            >
+              {mode === 'play' ? (
+                <Pause className="h-4 w-4 fill-current" aria-hidden="true" />
+              ) : (
+                <Play className="h-4 w-4 fill-current" aria-hidden="true" />
+              )}
+            </button>
+            <button
+              type="button"
+              disabled={!activePlayer}
+              onClick={() => {
+                revealControls();
+                void playbackControl('next');
+              }}
+              aria-label="Next Track"
+              className="hifi-btn min-h-[2.3rem] min-w-[2.3rem] px-2.5"
+            >
+              <SkipForward className="h-4 w-4" aria-hidden="true" />
+            </button>
+
+            <span className="mx-1 h-5 w-px bg-[#24364A]" aria-hidden="true" />
+
+            <button
+              type="button"
+              disabled={!activePlayer}
+              onClick={() => {
+                revealControls();
+                void adjustVolume(-5);
+              }}
+              aria-label="Decrease volume by 5 percent"
+              className="hifi-btn hifi-mono min-h-[2.3rem] px-2.5 text-xs"
+            >
+              <Volume1 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>-5</span>
+            </button>
+            <button
+              type="button"
+              disabled={!activePlayer}
+              onClick={handleMuteToggle}
+              aria-pressed={effectiveMuted}
+              aria-label={effectiveMuted ? 'Unmute' : 'Mute'}
+              className={
+                effectiveMuted
+                  ? 'hifi-btn hifi-btn-danger min-h-[2.3rem] min-w-[2.3rem] px-2'
+                  : 'hifi-btn min-h-[2.3rem] min-w-[2.3rem] px-2'
+              }
+            >
+              {effectiveMuted ? (
+                <VolumeX className="h-4 w-4" aria-hidden="true" />
+              ) : (
+                <Volume2 className="h-4 w-4" aria-hidden="true" />
+              )}
+            </button>
+            <button
+              type="button"
+              disabled={!activePlayer}
+              onClick={() => {
+                revealControls();
+                void adjustVolume(5);
+              }}
+              aria-label="Increase volume by 5 percent"
+              className="hifi-btn hifi-mono min-h-[2.3rem] px-2.5 text-xs"
+            >
+              <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>+5</span>
+            </button>
+          </div>
+        )}
       </div>
 
-      {/* Bottom Speaker Zone Sync Strip */}
-      <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[#1D2B3B] bg-[#060B11]/95 px-4 py-2 sm:px-6">
+      {/* Bottom Interactive Speaker Zone Switcher Strip */}
+      <footer
+        onClick={(e) => e.stopPropagation()}
+        className="hifi-safe-bottom flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[#1D2B3B] bg-[#060B11]/95 px-4 py-2 sm:px-6"
+      >
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <span className="hifi-engraved text-[11px] tracking-[0.16em] text-[#8DA3B8]">
             SPEAKER ZONES:
@@ -329,14 +572,22 @@ export const HiFiScreensaver: React.FC<HiFiScreensaverProps> = ({
                 Boolean(activeGroup?.isGroup) &&
                 syncedMemberIds.has(player.id.toLowerCase());
               return (
-                <span
+                <button
                   key={player.id}
-                  className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-xs ${
+                  type="button"
+                  aria-pressed={isActive}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    selectPlayer(player.id);
+                    revealControls();
+                  }}
+                  title={`Switch dark-room rack telemetry to ${player.name}`}
+                  className={`inline-flex min-h-[1.9rem] cursor-pointer items-center gap-1.5 rounded border px-2 py-0.5 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 ${
                     isActive
                       ? 'border-[var(--hifi-lamp)] bg-[#0C1B2A] text-[#F2F8FE]'
                       : isSynced
-                        ? 'border-[#1F6A43] bg-[#091D14] text-[#C8F5DC]'
-                        : 'border-[#243445] bg-[#091019] text-[#A2B6CA]'
+                        ? 'border-[#1F6A43] bg-[#091D14] text-[#C8F5DC] hover:border-[var(--hifi-lamp)]'
+                        : 'border-[#243445] bg-[#091019] text-[#A2B6CA] hover:border-[var(--hifi-lamp)] hover:text-white'
                   }`}
                 >
                   <span
@@ -364,14 +615,16 @@ export const HiFiScreensaver: React.FC<HiFiScreensaverProps> = ({
                   <span className="hifi-mono text-[10px] opacity-85">
                     {player.muted ? 'MUTE' : `${Math.round(player.volume)}%`}
                   </span>
-                </span>
+                </button>
               );
             })
           )}
         </div>
 
         <span className="hifi-mono hidden text-[11px] tracking-wider text-[#8AA0B5] sm:inline">
-          MOVE POINTER OR PRESS ANY KEY TO RETURN
+          {rackLocked
+            ? 'RACK LOCKED · TAP FOR CONTROLS · ESC TO EXIT'
+            : 'TAP STAGE FOR CONTROLS · ESC OR EXIT TO RETURN'}
         </span>
       </footer>
     </div>

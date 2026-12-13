@@ -1,6 +1,6 @@
 {
   "name": "lms-hifi-skin",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Silverface Hi-Fi — Standalone 1970s Hi-Fi Receiver & Analog VU Meter Skin Plugin for Lyrion Music Server (LMS)",
   "private": true,
   "type": "module",

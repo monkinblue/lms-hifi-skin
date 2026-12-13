@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { playProtectionRelayClick } from '../../lms/hifiAudio';
 import type { ChassisFinish, LampColor } from '../../lms/types';
 
 export interface WarmupOverlayProps {
   active: boolean;
   finish: ChassisFinish;
   lampColor: LampColor;
+  relayAcoustics?: boolean;
   onComplete: () => void;
   onDisableFuture?: () => void;
 }
@@ -31,17 +33,22 @@ export const WarmupOverlay: React.FC<WarmupOverlayProps> = ({
   active,
   finish,
   lampColor,
+  relayAcoustics = false,
   onComplete,
   onDisableFuture,
 }) => {
   const [stageIndex, setStageIndex] = useState(0);
   const completedRef = useRef(false);
+  const onCompleteRef = useRef(onComplete);
+  onCompleteRef.current = onComplete;
+  const relayAcousticsRef = useRef(relayAcoustics);
+  relayAcousticsRef.current = relayAcoustics;
 
   const finishWarmup = useCallback(() => {
     if (completedRef.current) return;
     completedRef.current = true;
-    onComplete();
-  }, [onComplete]);
+    onCompleteRef.current();
+  }, []);
 
   const handleDisableAndSkip = useCallback(
     (e: React.MouseEvent<HTMLButtonElement>) => {
@@ -80,7 +87,12 @@ export const WarmupOverlay: React.FC<WarmupOverlayProps> = ({
     const doneMs = prefersReduced ? 820 : 2200;
 
     const timer1 = setTimeout(() => setStageIndex(1), t1Ms);
-    const timer2 = setTimeout(() => setStageIndex(2), t2Ms);
+    const timer2 = setTimeout(() => {
+      setStageIndex(2);
+      if (relayAcousticsRef.current) {
+        playProtectionRelayClick();
+      }
+    }, t2Ms);
     const timerDone = setTimeout(() => finishWarmup(), doneMs);
 
     const onKeyDown = (e: KeyboardEvent) => {
